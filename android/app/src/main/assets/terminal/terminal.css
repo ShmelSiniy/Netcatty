@@ -30,5 +30,6 @@ body { display: flex; flex-direction: column; font-family: system-ui, sans-serif
 }
 .keys button.arrow { font-size: 19px; line-height: 1; }
 .keys button.keyboard { color: #79c0ff; font-size: 20px; line-height: 1; }
+.keys button[aria-pressed="true"] { background: #264f78; color: #ffffff; }
 .keys button:active { background: #30363d; color: #f0f6fc; }
 .keys button:focus-visible { outline: 2px solid #58a6ff; outline-offset: -2px; }

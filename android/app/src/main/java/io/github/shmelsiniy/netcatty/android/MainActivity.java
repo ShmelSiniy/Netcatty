@@ -69,6 +69,7 @@ public final class MainActivity extends Activity {
     private final Map<String, Connection> sessions = new LinkedHashMap<>();
     private static final int MAX_SESSIONS = 4;
     private Connection activeSession;
+    private Connection lastSession;
     private boolean split;
     private Connection splitPartner;
     private SshKeychain keychain;
@@ -760,8 +761,20 @@ public final class MainActivity extends Activity {
             content.addView(vaultRow(title, command, R.drawable.vault_snippet, 0xff596491,
                     () -> new AlertDialog.Builder(this).setTitle(title).setMessage(command)
                             .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Copy", (dialog, which) -> copySnippet(command)).show()));
+                            .setNeutralButton("Copy", (dialog, which) -> copySnippet(command))
+                            .setPositiveButton("Insert into terminal", (dialog, which) -> insertSnippet(command)).show()));
         }
+    }
+
+    private void insertSnippet(String command) {
+        Connection target = lastSession;
+        if (target == null || !sessions.containsKey(target.id) || !target.ownsWeb() || !target.ready || target.ended) {
+            new AlertDialog.Builder(this).setMessage("Open a connected terminal before inserting a snippet.")
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        showSession(target);
+        target.web.evaluateJavascript("window.netcattyPaste(" + JSONObject.quote(command) + ")", null);
     }
 
     private void copySnippet(String command) {
@@ -799,6 +812,19 @@ public final class MainActivity extends Activity {
         WebView web = new WebView(this);
         item.web = web;
         web.setBackgroundColor(TERMINAL_BACKGROUND);
+        web.setOnLongClickListener(view -> {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (!clipboard.hasPrimaryClip()) return false;
+            ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return false;
+            new AlertDialog.Builder(this).setItems(new String[] {"Paste"}, (dialog, choice) -> {
+                CharSequence text = clip.getItemAt(0).coerceToText(this);
+                if (text != null && item.ownsWeb() && item.ready && !item.ended) {
+                    web.evaluateJavascript("window.netcattyPaste(" + JSONObject.quote(text.toString()) + ")", null);
+                }
+            }).show();
+            return true;
+        });
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
@@ -851,6 +877,7 @@ public final class MainActivity extends Activity {
             split = splitPartner != null;
         }
         activeSession = item;
+        lastSession = item;
         status.setText(item.message);
         updateSessionViews();
     }
@@ -938,6 +965,7 @@ public final class MainActivity extends Activity {
     }
 
     private void closeSession(Connection item) {
+        if (lastSession == item) lastSession = null;
         if (sessions.remove(item.id) == null) return;
         item.password = null;
         item.session.close();

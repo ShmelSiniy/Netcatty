@@ -32,7 +32,33 @@
   const fit = new FitAddon.FitAddon();
   terminal.loadAddon(fit);
   terminal.open(document.getElementById('terminal'));
-  terminal.onData(data => NetcattyTerminal.input(data));
+  const modifiers = { ctrl: false, alt: false };
+  function updateModifiers() {
+    for (const name of ['ctrl', 'alt']) {
+      document.getElementById(name).setAttribute('aria-pressed', String(modifiers[name]));
+    }
+  }
+  for (const name of ['ctrl', 'alt']) {
+    document.getElementById(name).addEventListener('click', () => {
+      modifiers[name] = !modifiers[name];
+      updateModifiers();
+      terminal.focus();
+    });
+  }
+  function sendInput(data) {
+    if (modifiers.ctrl && data.length === 1) {
+      const code = data.toUpperCase().charCodeAt(0);
+      if (code >= 64 && code <= 95) data = String.fromCharCode(code - 64);
+      else if (data === ' ') data = '\x00';
+      else if (data === '?') data = '\x7f';
+    }
+    if (modifiers.alt) data = '\x1b' + data;
+    modifiers.ctrl = false;
+    modifiers.alt = false;
+    updateModifiers();
+    NetcattyTerminal.input(data);
+  }
+  terminal.onData(sendInput);
   terminal.onResize(size => NetcattyTerminal.resize(size.cols, size.rows));
   window.netcattyWrite = base64 => {
     const binary = atob(base64);
@@ -40,7 +66,8 @@
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     terminal.write(bytes);
   };
-  window.netcattyKey = key => { NetcattyTerminal.input(key); terminal.focus(); };
+  window.netcattyPaste = text => { terminal.paste(text); terminal.focus(); };
+  window.netcattyKey = key => { sendInput(key); terminal.focus(); };
   document.querySelectorAll('[data-key]').forEach(button => {
     button.addEventListener('click', () => window.netcattyKey(JSON.parse('"' + button.dataset.key + '"')));
   });
