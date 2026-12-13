@@ -22,6 +22,7 @@
     };
   document.body.style.backgroundColor = theme.background;
   const terminal = new Terminal({
+    allowProposedApi: true,
     cursorBlink: settings.cursorBlink ?? true,
     cursorStyle: settings.cursorStyle ?? 'block',
     fontFamily: 'monospace',
@@ -109,11 +110,62 @@
   }
   terminal.onData(sendInput);
   terminal.onResize(size => NetcattyTerminal.resize(size.cols, size.rows));
+  // Decorations operate on rendered cells and never modify the SSH byte stream.
+  let addressDecorations = [];
+  let addressTimer;
+  const addressPattern = /\b(?:\d{1,3}(?:\.\d{1,3}){3}|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})\b/gi;
+  function refreshAddresses() {
+    addressTimer = undefined;
+    for (const decoration of addressDecorations) {
+      decoration.dispose();
+    }
+    addressDecorations = [];
+    const buffer = terminal.buffer.active;
+    if (buffer.type !== 'normal') return;
+    const cursor = buffer.baseY + buffer.cursorY;
+    for (let y = buffer.viewportY; y < buffer.viewportY + terminal.rows; y++) {
+      const line = buffer.getLine(y);
+      if (!line) continue;
+      let text = '';
+      const columns = [];
+      for (let x = 0; x < terminal.cols; x++) {
+        const cell = line.getCell(x);
+        if (!cell || cell.getWidth() === 0) continue;
+        const chars = cell.getChars() || ' ';
+        for (let i = 0; i < chars.length; i++) columns.push(x);
+        text += chars;
+      }
+      addressPattern.lastIndex = 0;
+      let match;
+      while ((match = addressPattern.exec(text)) !== null) {
+        const value = match[0];
+        if (/^[\d.]+$/.test(value) && (!/^\d+(?:\.\d+){3}$/.test(value)
+            || value.split('.').some(part => Number(part) > 255))) continue;
+        const start = columns[match.index];
+        const end = columns[match.index + value.length - 1];
+        const marker = terminal.registerMarker(y - cursor);
+        if (!marker) continue;
+        const decoration = terminal.registerDecoration({
+          marker, x: start, width: end - start + 1,
+          foregroundColor: '#58a6ff', layer: 'top'
+        });
+        if (decoration) {
+          decoration.onDispose(() => marker.dispose());
+          addressDecorations.push(decoration);
+        } else marker.dispose();
+      }
+    }
+  }
+  function scheduleAddressRefresh() {
+    if (addressTimer === undefined) addressTimer = setTimeout(refreshAddresses, 120);
+  }
+  terminal.onScroll(scheduleAddressRefresh);
+  terminal.onResize(scheduleAddressRefresh);
   window.netcattyWrite = base64 => {
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    terminal.write(bytes);
+    terminal.write(bytes, scheduleAddressRefresh);
   };
   window.netcattyPaste = text => { terminal.paste(text); terminal.focus(); };
   window.netcattyKey = key => { sendInput(key); terminal.focus(); };

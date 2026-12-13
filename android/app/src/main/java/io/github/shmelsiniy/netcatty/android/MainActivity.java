@@ -82,6 +82,8 @@ public final class MainActivity extends Activity {
     private TextView editorTitle;
     private Button removeHost;
     private int selectedLocalIndex = -1;
+    private Profile editorProfile;
+    private String editorHostName;
     private boolean editing;
     private boolean wideLayoutOnScreen;
     private String filter = "";
@@ -711,6 +713,8 @@ public final class MainActivity extends Activity {
 
     private void openEditor(Profile profile, String title, int index) {
         selectedLocalIndex = index;
+        editorProfile = profile;
+        editorHostName = profile == null ? null : title;
         editing = true;
         hostField.setText(profile == null ? "" : profile.host);
         portField.setText(profile == null ? "22" : Integer.toString(profile.port));
@@ -853,7 +857,8 @@ public final class MainActivity extends Activity {
         if (profile == null) return;
         if (!rememberKeyFor(profile)) return;
         SshTerminalSession.KeySource key = keychain.selectedKey();
-        Connection item = new Connection(profile, passwordField.getText().toString(), key);
+        String name = editorProfile != null && editorProfile.matches(profile) ? editorHostName : null;
+        Connection item = new Connection(profile, name, passwordField.getText().toString(), key);
         passwordField.setText("");
         hideKeyboard();
         sessions.put(item.id, item);
@@ -912,7 +917,7 @@ public final class MainActivity extends Activity {
     private View terminalPaneTitle(Connection item) {
         LinearLayout strip = row();
         strip.setBackgroundColor(VaultStyle.surface(this));
-        Button name = button(item.profile.title(), () -> showSession(item));
+        Button name = button(item.title(), () -> showSession(item));
         name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         name.setMaxLines(1);
         name.setEllipsize(TextUtils.TruncateAt.END);
@@ -958,7 +963,7 @@ public final class MainActivity extends Activity {
             return;
         }
         String[] names = new String[candidates.size()];
-        for (int i = 0; i < names.length; i++) names[i] = candidates.get(i).profile.title();
+        for (int i = 0; i < names.length; i++) names[i] = candidates.get(i).title();
         new AlertDialog.Builder(this).setTitle("Split with terminal")
                 .setItems(names, (dialog, index) -> openSplit(candidates.get(index)))
                 .setNegativeButton("Cancel", null).show();
@@ -987,7 +992,7 @@ public final class MainActivity extends Activity {
         splitButton.setText(split ? "Unsplit" : "Split");
         sessionTabs.removeAllViews();
         for (Connection item : sessions.values()) {
-            Button tab = button(item.profile.title(), () -> showSession(item));
+            Button tab = button(item.title(), () -> showSession(item));
             tab.setMaxWidth(dp(190));
             tab.setMaxLines(1);
             tab.setEllipsize(TextUtils.TruncateAt.END);
@@ -1014,7 +1019,7 @@ public final class MainActivity extends Activity {
     private void refreshWorkspacePanel() {
         List<WorkspacePanel.SessionItem> items = new ArrayList<>();
         for (Connection item : sessions.values()) {
-            items.add(new WorkspacePanel.SessionItem(item.id, item.profile.title(), item.message,
+            items.add(new WorkspacePanel.SessionItem(item.id, item.title(), item.message,
                     item == activeSession));
         }
         workspacePanel.render(items);
@@ -1167,6 +1172,7 @@ public final class MainActivity extends Activity {
     private final class Connection implements SshTerminalSession.Listener {
         final String id = UUID.randomUUID().toString();
         final Profile profile;
+        final String displayName;
         final SshTerminalSession session;
         final SshTerminalSession.KeySource key;
         String password;
@@ -1184,11 +1190,16 @@ public final class MainActivity extends Activity {
         private boolean flushPending;
         private boolean outputOverflow;
 
-        Connection(Profile profile, String password, SshTerminalSession.KeySource key) {
+        Connection(Profile profile, String displayName, String password, SshTerminalSession.KeySource key) {
             this.profile = profile;
+            this.displayName = displayName;
             this.password = password;
             this.key = key;
             session = new SshTerminalSession(new File(getFilesDir(), "ssh_host_pins"), this);
+        }
+
+        String title() {
+            return displayName == null || displayName.isEmpty() ? profile.title() : displayName;
         }
 
         boolean ownsWeb() {
