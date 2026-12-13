@@ -80,16 +80,17 @@
     }
   }
   function sendInput(data) {
-    if (modifiers.ctrl && data.length === 1) {
-      const code = data.toUpperCase().charCodeAt(0);
-      if (code >= 64 && code <= 95) data = String.fromCharCode(code - 64);
-      else if (data === ' ') data = '\x00';
-      else if (data === '?') data = '\x7f';
+    if (modifiers.ctrl && !data.startsWith('\x1b')) {
+      data = Array.from(data, char => {
+        if (char.length !== 1) return char;
+        const code = char.toUpperCase().charCodeAt(0);
+        if (code >= 64 && code <= 95) return String.fromCharCode(code - 64);
+        if (char === ' ') return '\x00';
+        if (char === '?') return '\x7f';
+        return char;
+      }).join('');
     }
     if (modifiers.alt) data = '\x1b' + data;
-    modifiers.ctrl = false;
-    modifiers.alt = false;
-    updateModifiers();
     NetcattyTerminal.input(data);
     for (const char of data) {
       if (char === '\\r' || char === '\\n' || char === '\\x03') {

@@ -15,8 +15,8 @@ android {
         applicationId 'io.github.shmelsiniy.netcatty.android'
         minSdk 26
         targetSdk 34
-        versionCode 9
-        versionName '0.6.3'
+        versionCode 10
+        versionName '0.6.4'
         buildConfigField 'String', 'GITHUB_OAUTH_CLIENT_ID', '"' + githubClientId + '"'
     }
 
