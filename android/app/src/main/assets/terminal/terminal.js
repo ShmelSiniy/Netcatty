@@ -33,6 +33,11 @@
   const fit = new FitAddon.FitAddon();
   terminal.loadAddon(fit);
   terminal.open(document.getElementById('terminal'));
+  // Keep the terminal textarea focused while tapping shortcuts so Android IMEs
+  // can finish composing text instead of discarding it when focus moves.
+  document.querySelector('.keys').addEventListener('pointerdown', event => {
+    if (event.target.closest('button')) event.preventDefault();
+  });
   const modifiers = { ctrl: false, alt: false };
   function updateModifiers() {
     for (const name of ['ctrl', 'alt']) {
