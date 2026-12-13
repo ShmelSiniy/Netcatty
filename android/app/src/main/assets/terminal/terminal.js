@@ -114,7 +114,45 @@
     showSuggestions();
 
   }
-  terminal.onData(sendInput);
+  // Android keyboards may keep a word in composition for several keystrokes.
+  // Send newly composed characters immediately while modifiers are latched.
+  let composed = '';
+  let modifierComposition = false;
+  let suppressCommit = '';
+  const input = terminal.textarea;
+  input.addEventListener('compositionstart', () => {
+    composed = '';
+    modifierComposition = modifiers.ctrl || modifiers.alt;
+  }, true);
+  input.addEventListener('compositionupdate', event => {
+    if (!modifierComposition) return;
+    const value = event.data || '';
+    if (value.startsWith(composed)) {
+      const added = value.slice(composed.length);
+      if (added) sendInput(added);
+    }
+    composed = value;
+  }, true);
+  input.addEventListener('compositionend', event => {
+    if (!modifierComposition) return;
+    const value = event.data || composed;
+    if (value.startsWith(composed) && value.length > composed.length) {
+      sendInput(value.slice(composed.length));
+    }
+    suppressCommit = value;
+    setTimeout(() => { if (suppressCommit === value) suppressCommit = ''; }, 250);
+    modifierComposition = false;
+    composed = '';
+  }, true);
+  terminal.onData(data => {
+    if (modifierComposition) return;
+    if (suppressCommit && data === suppressCommit) {
+      suppressCommit = '';
+      return;
+    }
+    suppressCommit = '';
+    sendInput(data);
+  });
   terminal.onResize(size => NetcattyTerminal.resize(size.cols, size.rows));
   // Decorations operate on rendered cells and never modify the SSH byte stream.
   let addressDecorations = [];
