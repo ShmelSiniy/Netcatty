@@ -1,0 +1,284 @@
+package io.github.shmelsiniy.netcatty.android;
+
+import android.app.Activity;
+import android.graphics.Typeface;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+import static io.github.shmelsiniy.netcatty.android.VaultStyle.*;
+
+/** Manual text chat. No terminal, vault or tool integration. */
+final class AiPanel implements AutoCloseable {
+    private static final int HISTORY_MESSAGES = 20;
+    private final Activity activity;
+    private final SyncedDataStore storage;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final LinearLayout view, chat, messages;
+    private final ScrollView settings, history;
+    private final EditText url, model, key, prompt;
+    private final Button test, save, send, clear;
+    private final TextView provider, status, feedback;
+    private final List<JSONObject> conversation = new ArrayList<>();
+    private AiClient saved;
+    private boolean closed;
+
+    AiPanel(Activity activity) {
+        this.activity = activity;
+        storage = SyncedDataStore.forAi(activity);
+        view = column();
+        view.setBackground(background(activity, SURFACE, BORDER, 12));
+        int pad = dp(activity, 12);
+        view.setPadding(pad, pad, pad, pad);
+        view.addView(actions(button(activity, "✦  Catty", this::showChat, false),
+                button(activity, "AI settings", this::showSettings, false)));
+
+        settings = new ScrollView(activity);
+        LinearLayout form = column();
+        settings.addView(form);
+        view.addView(settings, flexible());
+        form.addView(label("AI providers", 17, true));
+        form.addView(label("OpenAI compatible", 14, true));
+        form.addView(label("Use a trusted HTTPS provider. Settings are encrypted on this device.", 13, false));
+        url = field(form, "Base URL", "https://api.openai.com/v1", InputType.TYPE_TEXT_VARIATION_URI, 2048);
+        model = field(form, "Model ID", "gpt-4o-mini", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 200);
+        key = field(form, "API key (optional)", "API key", InputType.TYPE_TEXT_VARIATION_PASSWORD, 4096);
+        form.addView(label("Testing sends “Reply OK” to this provider and may incur a charge.", 13, false));
+        test = button(activity, "Test connection", () -> request(true), false);
+        save = button(activity, "Save", this::saveSettings, true);
+        form.addView(actions(test, save));
+        feedback = label("", 13, false);
+        feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        form.addView(feedback);
+
+        chat = column();
+        view.addView(chat, flexible());
+        provider = label("", 13, true);
+        provider.setSingleLine();
+        chat.addView(provider);
+        history = new ScrollView(activity);
+        messages = column();
+        history.addView(messages);
+        chat.addView(history, flexible());
+        status = label("", 13, false);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        chat.addView(status);
+        prompt = field(chat, null, "Ask Catty…", InputType.TYPE_TEXT_FLAG_MULTI_LINE, 16000);
+        prompt.setMaxLines(4);
+        clear = button(activity, "New chat", this::resetChat, false);
+        send = button(activity, "Send", () -> request(false), true);
+        chat.addView(actions(clear, send));
+
+        JSONObject data = storage.load();
+        url.setText(data.optString("url", "https://api.openai.com/v1"));
+        model.setText(data.optString("model", "gpt-4o-mini"));
+        key.setText(data.optString("key", ""));
+        if (data.has("url")) {
+            try {
+                saved = readFields();
+            } catch (IllegalArgumentException invalid) {
+                feedback.setText(invalid.getMessage());
+            }
+        }
+        url.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(Editable s) {
+                if (key.length() > 0) {
+                    key.setText("");
+                    feedback.setText("URL changed. Re-enter your API key if required.");
+                }
+            }
+        });
+        resetChat();
+        showChat();
+    }
+
+    View getView() { return view; }
+
+    void showSettings() {
+        chat.setVisibility(View.GONE);
+        settings.setVisibility(View.VISIBLE);
+    }
+
+    void showChat() {
+        if (saved == null) {
+            showSettings();
+            return;
+        }
+        settings.setVisibility(View.GONE);
+        chat.setVisibility(View.VISIBLE);
+    }
+
+    private AiClient readFields() {
+        return new AiClient(url.getText().toString(), model.getText().toString(), key.getText().toString());
+    }
+
+    private void saveSettings() {
+        try {
+            AiClient next = readFields();
+            storage.save(next.settings());
+            saved = next;
+            feedback.setText("Saved on this device.");
+            resetChat();
+            showChat();
+        } catch (IllegalArgumentException invalid) {
+            feedback.setText(invalid.getMessage());
+        } catch (Exception failure) {
+            feedback.setText("Could not save encrypted settings.");
+        }
+    }
+
+    private void resetChat() {
+        conversation.clear();
+        messages.removeAllViews();
+        messages.addView(label("Catty shares your last 10 exchanges with this provider and has no terminal access.", 14, false));
+        provider.setText(saved == null ? "" : saved.model + "  ·  " + saved.baseUrl);
+        status.setText("");
+        prompt.setText("");
+    }
+
+    private void request(boolean testing) {
+        TextView progress = testing ? feedback : status;
+        String question = testing ? "Reply OK" : prompt.getText().toString().trim();
+        if (question.isEmpty()) {
+            progress.setText("Enter a question.");
+            return;
+        }
+        try {
+            AiClient client = testing ? readFields() : saved;
+            JSONArray input = new JSONArray();
+            if (!testing) {
+                for (JSONObject message : conversation) input.put(message);
+            }
+            JSONObject user = AiClient.message("user", question);
+            input.put(user);
+            busy(true);
+            progress.setText(testing ? "Testing connection…" : "Waiting for Catty…");
+            worker.execute(() -> {
+                try {
+                    String reply = client.reply(input);
+                    JSONObject assistant = AiClient.message("assistant", reply);
+                    activity.runOnUiThread(() -> {
+                        if (closed) return;
+                        busy(false);
+                        progress.setText(testing ? "Connection successful." : "");
+                        if (testing) return;
+                        if (conversation.size() == HISTORY_MESSAGES) {
+                            conversation.subList(0, 2).clear();
+                            messages.removeViews(1, 2);
+                        }
+                        conversation.add(user);
+                        conversation.add(assistant);
+                        prompt.setText("");
+                        TextView bubble = label(question, 15, true);
+                        bubble.setBackground(background(activity, BACKGROUND, 0, 10));
+                        int pad = dp(activity, 10);
+                        bubble.setPadding(pad, pad, pad, pad);
+                        bubble.setTextIsSelectable(true);
+                        messages.addView(bubble);
+                        TextView answer = label(reply, 15, false);
+                        answer.setTextColor(TEXT);
+                        answer.setTextIsSelectable(true);
+                        messages.addView(answer);
+                        history.post(() -> history.scrollTo(0, bubble.getTop()));
+                    });
+                } catch (Exception failure) {
+                    String error = failure instanceof AiClient.ProviderError ? failure.getMessage()
+                            : failure instanceof JSONException ? "Expected an OpenAI chat completions response."
+                            : "Could not reach the provider. Check the URL and network.";
+                    activity.runOnUiThread(() -> {
+                        if (closed) return;
+                        busy(false);
+                        progress.setText(error);
+                    });
+                }
+            });
+        } catch (IllegalArgumentException invalid) {
+            progress.setText(invalid.getMessage());
+        } catch (JSONException invalid) {
+            progress.setText("Could not prepare the message.");
+        }
+    }
+
+    private void busy(boolean busy) {
+        for (View control : new View[]{url, model, key, save, test, clear, send, prompt}) {
+            control.setEnabled(!busy);
+        }
+    }
+
+    private LinearLayout column() {
+        LinearLayout layout = new LinearLayout(activity);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private LinearLayout.LayoutParams flexible() {
+        return new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1);
+    }
+
+    private LinearLayout actions(Button left, Button right) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setPadding(0, dp(activity, 6), 0, 0);
+        row.addView(left, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1);
+        params.leftMargin = dp(activity, 8);
+        row.addView(right, params);
+        return row;
+    }
+
+    private TextView label(String value, int size, boolean strong) {
+        TextView text = new TextView(activity);
+        text.setText(value);
+        text.setTextSize(size);
+        text.setTextColor(strong ? TEXT : MUTED);
+        if (strong) text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        text.setPadding(0, dp(activity, 8), 0, dp(activity, 6));
+        return text;
+    }
+
+    private EditText field(LinearLayout parent, String name, String hint, int flags, int limit) {
+        EditText field = new EditText(activity);
+        if (name != null) {
+            field.setId(View.generateViewId());
+            TextView title = label(name, 14, true);
+            title.setLabelFor(field.getId());
+            parent.addView(title);
+            field.setSingleLine();
+        }
+        field.setInputType(InputType.TYPE_CLASS_TEXT | flags);
+        field.setHint(hint);
+        field.setSaveEnabled(false);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
+        styleField(field);
+        parent.addView(field);
+        return field;
+    }
+
+    @Override public void close() {
+        closed = true;
+        worker.shutdownNow();
+        key.setText("");
+        saved = null;
+        resetChat();
+    }
+}

@@ -27,6 +27,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Single-use SSH shell. Callbacks run on the connection thread. */
 public final class SshTerminalSession implements AutoCloseable {
+    /** Returns an owned private-key buffer on the connection thread. */
+    interface KeySource {
+        byte[] read() throws IOException, java.security.GeneralSecurityException;
+    }
+
     public interface Listener {
         void onOutput(byte[] data);
         void onStatus(String status);
@@ -51,16 +56,20 @@ public final class SshTerminalSession implements AutoCloseable {
         this.listener = listener;
     }
 
-    public synchronized void connect(String host, int port, String username, String password,
-                                     int columns, int rows) {
+    public void connect(String host, int port, String username, String password, int columns, int rows) {
+        connect(host, port, username, password, columns, rows, null);
+    }
+
+    synchronized void connect(String host, int port, String username, String password,
+                              int columns, int rows, KeySource key) {
         if (worker != null || closed.get()) throw new IllegalStateException("Session already used");
         size = new int[] { columns, rows };
         byte[] secret = password.getBytes(StandardCharsets.UTF_8);
-        worker = new Thread(() -> run(host, port, username, secret), "ssh-shell");
+        worker = new Thread(() -> run(host, port, username, secret, key), "ssh-shell");
         worker.start();
     }
 
-    private void run(String host, int port, String username, byte[] secret) {
+    private void run(String host, int port, String username, byte[] secret, KeySource key) {
         try {
             if (closed.get()) return;
             listener.onStatus("Connecting...");
@@ -68,12 +77,30 @@ public final class SshTerminalSession implements AutoCloseable {
             client.setHostKeyRepository(new Pins());
             session = client.getSession(username, host, port);
             session.setConfig("StrictHostKeyChecking", "yes");
-            session.setConfig("PreferredAuthentications", "password");
+            session.setConfig("PreferredAuthentications", key == null ? "password" : "publickey");
             session.setServerAliveInterval(30000);
             if (closed.get()) return;
-            session.setPassword(secret);
-            Arrays.fill(secret, (byte) 0);
-            session.connect(TIMEOUT_MS);
+            try {
+                if (key == null) {
+                    session.setPassword(secret);
+                } else {
+                    byte[] privateKey = null;
+                    try {
+                        privateKey = key.read();
+                        client.addIdentity("Keychain", privateKey, null, secret);
+                    } catch (Exception | LinkageError failure) {
+                        if (!closed.get()) listener.onStatus("Cannot unlock SSH key. Check its format and passphrase.");
+                        return;
+                    } finally {
+                        if (privateKey != null) Arrays.fill(privateKey, (byte) 0);
+                    }
+                }
+                Arrays.fill(secret, (byte) 0);
+                if (closed.get()) return;
+                session.connect(TIMEOUT_MS);
+            } finally {
+                if (key != null) client.removeAllIdentity();
+            }
             if (closed.get()) return;
 
             ChannelShell channel = (ChannelShell) session.openChannel("shell");

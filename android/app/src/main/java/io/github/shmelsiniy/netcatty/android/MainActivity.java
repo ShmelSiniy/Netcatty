@@ -27,6 +27,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ImageView;
+import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import org.json.JSONArray;
@@ -55,11 +56,20 @@ public final class MainActivity extends Activity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout root;
-    private enum Page { HOSTS, SNIPPETS, SETTINGS }
+    private enum Page { HOSTS, KEYCHAIN, SNIPPETS, WORKSPACES, CATTY, AI_SETTINGS, SETTINGS }
     private Page page = Page.HOSTS;
     private LinearLayout workspace;
     private LinearLayout terminalTabs;
-    private Button terminalTab;
+    private LinearLayout sessionTabs;
+    private Button splitButton;
+    private final Map<String, Connection> sessions = new LinkedHashMap<>();
+    private static final int MAX_SESSIONS = 4;
+    private Connection activeSession;
+    private boolean split;
+    private Connection splitPartner;
+    private SshKeychain keychain;
+    private AiPanel aiPanel;
+    private WorkspacePanel workspacePanel;
     private LinearLayout hostList;
     private LinearLayout pageBody;
     private ScrollView formView;
@@ -70,7 +80,6 @@ public final class MainActivity extends Activity {
     private boolean wideLayoutOnScreen;
     private String filter = "";
     private LinearLayout terminalView;
-    private WebView terminal;
     private TextView status;
     private EditText hostField;
     private EditText portField;
@@ -86,13 +95,6 @@ public final class MainActivity extends Activity {
     private volatile boolean hasNewDesktopData;
     private volatile boolean destroyed;
     private boolean syncing;
-    private Connection connection;
-    private AlertDialog trustDialog;
-    private Runnable dismissTrust;
-    private boolean terminalReady;
-    private int columns = 80;
-    private int rows = 24;
-
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setStatusBarColor(VaultStyle.BACKGROUND);
@@ -105,15 +107,17 @@ public final class MainActivity extends Activity {
 
         terminalTabs = row();
         terminalTabs.setPadding(dp(4), 0, dp(4), 0);
-        terminalTabs.addView(button("Vaults", () -> switchTab(false)));
-        terminalTab = button("", () -> switchTab(true));
-        terminalTab.setMaxLines(1);
-        terminalTab.setEllipsize(TextUtils.TruncateAt.END);
-        terminalTab.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-        terminalTab.setVisibility(View.GONE);
-        terminalTabs.addView(terminalTab, new LinearLayout.LayoutParams(0, -2, 1));
-        stopButton = button("Disconnect", this::disconnect);
-        stopButton.setVisibility(View.GONE);
+        terminalTabs.addView(button("Vaults", this::showVault));
+        HorizontalScrollView tabScroll = new HorizontalScrollView(this);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        sessionTabs = row();
+        tabScroll.addView(sessionTabs);
+        terminalTabs.addView(tabScroll, new LinearLayout.LayoutParams(0, -2, 1));
+        splitButton = button("Split", this::changeSplit);
+        terminalTabs.addView(splitButton);
+        stopButton = button("Close", () -> {
+            if (activeSession != null) closeSession(activeSession);
+        });
         terminalTabs.addView(stopButton);
         root.addView(terminalTabs);
         status = label("", 12);
@@ -130,6 +134,24 @@ public final class MainActivity extends Activity {
         });
         workspace = row();
         root.addView(workspace, new LinearLayout.LayoutParams(-1, 0, 1));
+        terminalView = row();
+        terminalView.setBackgroundColor(TERMINAL_BACKGROUND);
+        root.addView(terminalView, new LinearLayout.LayoutParams(-1, 0, 1));
+        keychain = new SshKeychain(this);
+        aiPanel = new AiPanel(this);
+        workspacePanel = new WorkspacePanel(this, new WorkspacePanel.Listener() {
+            @Override public void onOpen(String id) { showSession(sessions.get(id)); }
+            @Override public void onClose(String id) {
+                Connection item = sessions.get(id);
+                if (item != null) closeSession(item);
+            }
+            @Override public void onOpenHosts() {
+                page = Page.HOSTS;
+                editing = false;
+                renderWorkspace();
+            }
+        });
+
         desktopStore = new SyncedDataStore(this);
         vaultMerge = new VaultMerge(this);
         Thread loadDesktop = new Thread(() -> {
@@ -145,6 +167,7 @@ public final class MainActivity extends Activity {
         buildForm();
         driveAuthorization = new DriveAuthorization(this, this::updateDriveStatus);
         renderWorkspace();
+        updateSessionViews();
         setContentView(root);
         root.setFocusableInTouchMode(true);
         root.requestFocus();
@@ -176,6 +199,7 @@ public final class MainActivity extends Activity {
         passwordField = field(form, "SSH password",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         passwordField.setSaveEnabled(false);
+        form.addView(keychain.selector(passwordField));
         passwordField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
         passwordField.setOnEditorActionListener((view, action, event) -> {
             if (action != android.view.inputmethod.EditorInfo.IME_ACTION_GO) return false;
@@ -303,6 +327,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (keychain.onActivityResult(requestCode, resultCode, data)) return;
         if (!driveAuthorization.onActivityResult(requestCode, resultCode, data)) {
             super.onActivityResult(requestCode, resultCode, data);
         }
@@ -398,6 +423,7 @@ public final class MainActivity extends Activity {
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         if (wideWorkspace() != wideLayoutOnScreen) renderWorkspace();
+        updateSessionViews();
     }
 
     private void renderWorkspace() {
@@ -406,6 +432,8 @@ public final class MainActivity extends Activity {
         }
         View drive = drivePanel.getView();
         if (drive.getParent() instanceof LinearLayout) ((LinearLayout) drive.getParent()).removeView(drive);
+        detach(aiPanel.getView());
+        detach(workspacePanel.getView());
         workspace.removeAllViews();
         hostList = null;
         boolean wide = wideWorkspace();
@@ -414,7 +442,14 @@ public final class MainActivity extends Activity {
         workspace.setGravity(Gravity.TOP);
         LinearLayout navigation = wide ? column() : row();
         navigation.setPadding(dp(6), dp(6), dp(6), dp(6));
-        workspace.addView(navigation, new LinearLayout.LayoutParams(wide ? dp(160) : -1, wide ? -1 : -2));
+        if (wide) {
+            workspace.addView(navigation, new LinearLayout.LayoutParams(dp(160), -1));
+        } else {
+            HorizontalScrollView navigationScroll = new HorizontalScrollView(this);
+            navigationScroll.setHorizontalScrollBarEnabled(false);
+            navigationScroll.addView(navigation);
+            workspace.addView(navigationScroll, new LinearLayout.LayoutParams(-1, -2));
+        }
         if (wide) {
             LinearLayout brand = row();
             brand.setPadding(dp(7), dp(6), 0, dp(12));
@@ -428,7 +463,10 @@ public final class MainActivity extends Activity {
             navigation.addView(brand);
         }
         navigate(navigation, "Hosts", Page.HOSTS, R.drawable.vault_host, wide);
+        navigate(navigation, "Keychain", Page.KEYCHAIN, R.drawable.vault_key, wide);
         navigate(navigation, "Snippets", Page.SNIPPETS, R.drawable.vault_snippet, wide);
+        navigate(navigation, "Workspaces", Page.WORKSPACES, R.drawable.vault_host, wide);
+        navigate(navigation, "Catty", Page.CATTY, R.drawable.vault_snippet, wide);
         if (wide) navigation.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
         navigate(navigation, "Settings", Page.SETTINGS, R.drawable.vault_settings, wide);
 
@@ -440,7 +478,20 @@ public final class MainActivity extends Activity {
         if (page == Page.SETTINGS) {
             LinearLayout content = scrollContent(pageBody);
             content.addView(heading("Settings"));
+            content.addView(button("AI providers", () -> {
+                page = Page.AI_SETTINGS;
+                renderWorkspace();
+            }));
             content.addView(drive);
+        } else if (page == Page.KEYCHAIN) {
+            keychain.render(scrollContent(pageBody));
+        } else if (page == Page.WORKSPACES) {
+            pageBody.addView(workspacePanel.getView(), new LinearLayout.LayoutParams(-1, -1));
+            refreshWorkspacePanel();
+        } else if (page == Page.CATTY || page == Page.AI_SETTINGS) {
+            pageBody.addView(aiPanel.getView(), new LinearLayout.LayoutParams(-1, -1));
+            if (page == Page.AI_SETTINGS) aiPanel.showSettings();
+            else aiPanel.showChat();
         } else if (page == Page.SNIPPETS) {
             renderSnippets();
         } else if (editing && !wide) {
@@ -457,7 +508,7 @@ public final class MainActivity extends Activity {
                 split.addView(formView, new LinearLayout.LayoutParams(dp(300), -1));
             }
         }
-        connectButton.setEnabled(connection == null);
+        connectButton.setEnabled(sessions.size() < MAX_SESSIONS);
     }
 
     private void navigate(LinearLayout navigation, String text, Page destination, int icon, boolean wide) {
@@ -478,11 +529,11 @@ public final class MainActivity extends Activity {
             item.setCompoundDrawablesRelative(drawable, null, null, null);
             item.setCompoundDrawablePadding(dp(8));
         }
-        item.setBackground(VaultStyle.background(this, page == destination ? VaultStyle.SELECTED
+        item.setBackground(VaultStyle.background(this, (page == destination || (destination == Page.SETTINGS && page == Page.AI_SETTINGS)) ? VaultStyle.SELECTED
                 : VaultStyle.BACKGROUND, 0, 6));
         item.setSelected(page == destination);
         LinearLayout.LayoutParams size = wide ? new LinearLayout.LayoutParams(-1, dp(48))
-                : new LinearLayout.LayoutParams(0, dp(48), 1);
+                : new LinearLayout.LayoutParams(-2, dp(48));
         size.setMargins(dp(2), dp(1), dp(2), dp(1));
         navigation.addView(item, size);
     }
@@ -611,6 +662,7 @@ public final class MainActivity extends Activity {
         portField.setText(profile == null ? "22" : Integer.toString(profile.port));
         userField.setText(profile == null ? "" : profile.user);
         passwordField.setText("");
+        keychain.resetSelection();
         removeHost.setVisibility(index >= 0 ? View.VISIBLE : View.GONE);
         editorTitle.setText(title.isEmpty() ? "New Host" : title);
         hideKeyboard();
@@ -666,35 +718,36 @@ public final class MainActivity extends Activity {
     }
 
     private void startConnection() {
-        if (connection != null) return;
+        if (sessions.size() >= MAX_SESSIONS) {
+            status.setText("Close a workspace before opening another terminal.");
+            return;
+        }
         Profile profile = readProfile();
         if (profile == null) return;
-        String password = passwordField.getText().toString();
+        SshTerminalSession.KeySource key = keychain.selectedKey();
+        Connection item = new Connection(profile, passwordField.getText().toString(), key);
         passwordField.setText("");
         hideKeyboard();
-        connectButton.setEnabled(false);
-        connection = new Connection(profile, password);
-        stopButton.setText("Disconnect");
-        terminalTab.setText(">_  " + profile.title());
-        terminalTab.setVisibility(View.VISIBLE);
-        status.setText("Preparing terminal");
-        showTerminal();
+        sessions.put(item.id, item);
+        showTerminal(item);
     }
 
-    private void showTerminal() {
-        if (terminal != null) removeTerminal();
+    private void showTerminal(Connection item) {
         LinearLayout content = column();
-        terminalView = content;
-        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        content.setBackground(VaultStyle.background(this, TERMINAL_BACKGROUND, VaultStyle.BORDER, 0));
+        item.view = content;
+        View title = terminalPaneTitle(item);
+        content.addView(title);
+        terminalView.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
 
         WebView web = new WebView(this);
-        terminal = web;
+        item.web = web;
         web.setBackgroundColor(TERMINAL_BACKGROUND);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
         web.getSettings().setBlockNetworkLoads(true);
-        web.addJavascriptInterface(new TerminalBridge(web), "NetcattyTerminal");
+        web.addJavascriptInterface(new TerminalBridge(item), "NetcattyTerminal");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return !TERMINAL_URL.equals(request.getUrl().toString());
@@ -702,37 +755,125 @@ public final class MainActivity extends Activity {
 
             @Override public boolean onRenderProcessGone(WebView view,
                     android.webkit.RenderProcessGoneDetail detail) {
-                if (terminal == view) {
-                    disconnect();
-                    status.setText("Terminal renderer closed");
-                }
+                item.finishRenderer("Terminal renderer closed");
                 return true;
             }
         });
         content.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        switchTab(true);
+        showSession(item);
         web.loadUrl(TERMINAL_URL);
         ui.postDelayed(() -> {
-            if (terminal == web && !terminalReady) {
-                disconnect();
-                status.setText("Unable to start the terminal renderer");
-            }
+            if (item.ownsWeb() && !item.ready) item.finishRenderer("Unable to start the terminal renderer");
         }, 12_000);
     }
 
-    private void switchTab(boolean showTerminal) {
-        if (showTerminal && terminalView == null) return;
-        hideKeyboard();
-        workspace.setVisibility(showTerminal ? View.GONE : View.VISIBLE);
-        if (terminalView != null) terminalView.setVisibility(showTerminal ? View.VISIBLE : View.GONE);
-        stopButton.setVisibility(showTerminal ? View.VISIBLE : View.GONE);
-        terminalTab.setSelected(showTerminal);
+    private View terminalPaneTitle(Connection item) {
+        LinearLayout strip = row();
+        strip.setBackgroundColor(VaultStyle.SURFACE);
+        Button name = button(item.profile.title(), () -> showSession(item));
+        name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        name.setMaxLines(1);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        strip.addView(name, new LinearLayout.LayoutParams(0, dp(48), 1));
+        strip.addView(button("Close", () -> closeSession(item)));
+        return strip;
     }
 
-    private void sendInput(String value) {
-        Connection current = connection;
-        if (current != null) current.session.write(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    private void showVault() {
+        hideKeyboard();
+        activeSession = null;
+        status.setText("");
+        updateSessionViews();
+    }
+
+    private void showSession(Connection item) {
+        if (item == null || !sessions.containsKey(item.id)) return;
+        if (activeSession != item) hideKeyboard();
+        if (split && splitPartner == item) {
+            splitPartner = activeSession;
+            split = splitPartner != null;
+        }
+        activeSession = item;
+        status.setText(item.message);
+        updateSessionViews();
+    }
+
+    private void changeSplit() {
+        if (split) {
+            split = false;
+            splitPartner = null;
+            updateSessionViews();
+            return;
+        }
+        List<Connection> candidates = new ArrayList<>();
+        for (Connection item : sessions.values()) {
+            if (item != activeSession) candidates.add(item);
+        }
+        if (candidates.isEmpty()) return;
+        if (candidates.size() == 1) {
+            openSplit(candidates.get(0));
+            return;
+        }
+        String[] names = new String[candidates.size()];
+        for (int i = 0; i < names.length; i++) names[i] = candidates.get(i).profile.title();
+        new AlertDialog.Builder(this).setTitle("Split with terminal")
+                .setItems(names, (dialog, index) -> openSplit(candidates.get(index)))
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void openSplit(Connection item) {
+        if (!sessions.containsKey(item.id) || activeSession == null || activeSession == item) return;
+        split = true;
+        splitPartner = item;
+        updateSessionViews();
+    }
+
+    private void updateSessionViews() {
+        boolean showing = activeSession != null;
+        boolean canSplit = sessions.size() > 1;
+        if (split && (!canSplit || splitPartner == null || !sessions.containsKey(splitPartner.id))) {
+            split = false;
+            splitPartner = null;
+        }
+        workspace.setVisibility(showing ? View.GONE : View.VISIBLE);
+        terminalView.setVisibility(showing ? View.VISIBLE : View.GONE);
+        stopButton.setVisibility(showing && !split ? View.VISIBLE : View.GONE);
+        splitButton.setVisibility(showing && canSplit ? View.VISIBLE : View.GONE);
+        splitButton.setText(split ? "Unsplit" : "Split");
+        sessionTabs.removeAllViews();
+        for (Connection item : sessions.values()) {
+            Button tab = button(item.profile.title(), () -> showSession(item));
+            tab.setMaxWidth(dp(190));
+            tab.setMaxLines(1);
+            tab.setEllipsize(TextUtils.TruncateAt.END);
+            tab.setSelected(item == activeSession);
+            if (item == activeSession) {
+                tab.setBackground(VaultStyle.background(this, VaultStyle.SELECTED, VaultStyle.BORDER, 6));
+            }
+            sessionTabs.addView(tab);
+        }
+        boolean horizontal = wideWorkspace();
+        terminalView.setOrientation(horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        for (Connection item : sessions.values()) {
+            if (item.view == null) continue;
+            boolean visible = showing && (item == activeSession || (split && item == splitPartner));
+            item.view.setVisibility(visible ? View.VISIBLE : View.GONE);
+            item.view.getChildAt(0).setVisibility(split ? View.VISIBLE : View.GONE);
+            item.view.setLayoutParams(horizontal ? new LinearLayout.LayoutParams(0, -1, 1)
+                    : new LinearLayout.LayoutParams(-1, 0, 1));
+        }
+        connectButton.setEnabled(sessions.size() < MAX_SESSIONS);
+        refreshWorkspacePanel();
+    }
+
+    private void refreshWorkspacePanel() {
+        List<WorkspacePanel.SessionItem> items = new ArrayList<>();
+        for (Connection item : sessions.values()) {
+            items.add(new WorkspacePanel.SessionItem(item.id, item.profile.title(), item.message,
+                    item == activeSession));
+        }
+        workspacePanel.render(items);
     }
 
     private void hideKeyboard() {
@@ -740,46 +881,37 @@ public final class MainActivity extends Activity {
         keyboard.hideSoftInputFromWindow(root.getWindowToken(), 0);
     }
 
-    private void disconnect() {
-        Connection old = connection;
-        connection = null;
-        if (dismissTrust != null) dismissTrust.run();
-        if (old != null) {
-            old.password = null;
-            old.session.close();
+    private void closeSession(Connection item) {
+        if (sessions.remove(item.id) == null) return;
+        item.password = null;
+        item.session.close();
+        item.dismissTrust();
+        if (item.view != null) terminalView.removeView(item.view);
+        item.destroyWeb();
+        if (activeSession == item) {
+            activeSession = splitPartner != null && sessions.containsKey(splitPartner.id)
+                    ? splitPartner : sessions.isEmpty() ? null : sessions.values().iterator().next();
+            split = false;
+            splitPartner = null;
+            status.setText(activeSession == null ? "" : activeSession.message);
+            hideKeyboard();
         }
-        hideKeyboard();
-        removeTerminal();
-        stopButton.setVisibility(View.GONE);
-        terminalTab.setVisibility(View.GONE);
-        workspace.setVisibility(View.VISIBLE);
-        connectButton.setEnabled(true);
-        root.requestFocus();
-        status.setText("Disconnected");
+        updateSessionViews();
     }
 
-    private void removeTerminal() {
-        WebView old = terminal;
-        terminal = null;
-        terminalReady = false;
-        if (terminalView != null) {
-            root.removeView(terminalView);
-            terminalView.removeAllViews();
-            terminalView = null;
-        }
-        if (old != null) {
-            old.removeJavascriptInterface("NetcattyTerminal");
-            old.destroy();
+    private void detach(View view) {
+        if (view.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) view.getParent()).removeView(view);
         }
     }
 
     @Override public void onBackPressed() {
-        if (terminalView != null && terminalView.getVisibility() == View.VISIBLE) switchTab(false);
+        if (activeSession != null) showVault();
         else if (editing || page != Page.HOSTS) {
             hideKeyboard();
             passwordField.setText("");
             editing = false;
-            page = Page.HOSTS;
+            page = page == Page.AI_SETTINGS ? Page.SETTINGS : Page.HOSTS;
             renderWorkspace();
         } else super.onBackPressed();
     }
@@ -789,7 +921,9 @@ public final class MainActivity extends Activity {
         drivePanel.close();
         vaultMerge.close();
         driveAuthorization.close();
-        disconnect();
+        aiPanel.close();
+        keychain.close();
+        for (Connection item : new ArrayList<>(sessions.values())) closeSession(item);
         ui.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
@@ -834,9 +968,9 @@ public final class MainActivity extends Activity {
     }
 
     public final class TerminalBridge {
-        private final WebView owner;
+        private final Connection owner;
 
-        TerminalBridge(WebView owner) {
+        TerminalBridge(Connection owner) {
             this.owner = owner;
         }
 
@@ -847,55 +981,100 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void ready() {
             ui.post(() -> {
-                if (terminal != owner || terminalReady || connection == null) return;
-                terminalReady = true;
-                Connection current = connection;
-                String password = current.password;
-                current.password = null;
-                Profile profile = current.profile;
-                status.setText("Connecting to " + profile.title());
-                current.session.connect(profile.host, profile.port, profile.user, password, columns, rows);
+                if (!owner.ownsWeb() || owner.ready) return;
+                owner.ready = true;
+                String password = owner.password;
+                owner.password = null;
+                Profile profile = owner.profile;
+                owner.updateStatus("Connecting to " + profile.title());
+                owner.session.connect(profile.host, profile.port, profile.user, password,
+                        owner.columns, owner.rows, owner.key);
             });
         }
 
         @JavascriptInterface public void input(String value) {
             ui.post(() -> {
-                if (terminal == owner && terminalReady) sendInput(value);
+                if (owner.ownsWeb() && owner.ready && !owner.ended) {
+                    owner.session.write(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
             });
         }
 
         @JavascriptInterface public void resize(int width, int height) {
             ui.post(() -> {
-                if (terminal != owner) return;
-                columns = Math.max(2, Math.min(1000, width));
-                rows = Math.max(1, Math.min(500, height));
-                if (terminalReady && connection != null) connection.session.resize(columns, rows);
+                if (!owner.ownsWeb()) return;
+                owner.columns = Math.max(2, Math.min(1000, width));
+                owner.rows = Math.max(1, Math.min(500, height));
+                if (owner.ready && !owner.ended) owner.session.resize(owner.columns, owner.rows);
             });
         }
 
         @JavascriptInterface public void webViewTooOld() {
-            ui.post(() -> {
-                if (terminal != owner) return;
-                disconnect();
-                status.setText("Update Android System WebView to use the SSH terminal");
-            });
+            ui.post(() -> owner.finishRenderer("Update Android System WebView to use the SSH terminal"));
         }
     }
 
     private final class Connection implements SshTerminalSession.Listener {
+        final String id = UUID.randomUUID().toString();
         final Profile profile;
         final SshTerminalSession session;
+        final SshTerminalSession.KeySource key;
         String password;
+        String message = "Preparing terminal";
+        LinearLayout view;
+        WebView web;
+        AlertDialog trustDialog;
+        int columns = 80;
+        int rows = 24;
+        boolean ready;
+        boolean ended;
+        boolean shellConnected;
         private final Object outputLock = new Object();
         private final ByteArrayOutputStream output = new ByteArrayOutputStream();
         private boolean flushPending;
         private boolean outputOverflow;
-        private boolean shellConnected;
 
-        Connection(Profile profile, String password) {
+        Connection(Profile profile, String password, SshTerminalSession.KeySource key) {
             this.profile = profile;
             this.password = password;
+            this.key = key;
             session = new SshTerminalSession(new File(getFilesDir(), "ssh_host_pins"), this);
+        }
+
+        boolean ownsWeb() {
+            return sessions.containsKey(id) && web != null && !destroyed;
+        }
+
+        void updateStatus(String next) {
+            message = next;
+            if (activeSession == this) status.setText(next);
+            refreshWorkspacePanel();
+        }
+
+        void dismissTrust() {
+            if (trustDialog != null) trustDialog.dismiss();
+        }
+
+        void destroyWeb() {
+            if (web == null) return;
+            web.removeJavascriptInterface("NetcattyTerminal");
+            detach(web);
+            web.destroy();
+            web = null;
+        }
+
+        void finishRenderer(String message) {
+            if (!ownsWeb()) return;
+            password = null;
+            ended = true;
+            dismissTrust();
+            session.close();
+            destroyWeb();
+            TextView detail = label(message, 14);
+            detail.setTextColor(0xffc9d1d9);
+            detail.setPadding(dp(12), dp(12), dp(12), dp(12));
+            view.addView(detail);
+            updateStatus(message);
         }
 
         @Override public void onOutput(byte[] data) {
@@ -903,11 +1082,7 @@ public final class MainActivity extends Activity {
                 if (outputOverflow) return;
                 if (data.length > OUTPUT_LIMIT - output.size()) {
                     outputOverflow = true;
-                    ui.post(() -> {
-                        if (connection != this) return;
-                        disconnect();
-                        status.setText("Disconnected because terminal output exceeded the buffer");
-                    });
+                    ui.post(() -> finishRenderer("Disconnected because terminal output exceeded the buffer"));
                     return;
                 }
                 output.write(data, 0, data.length);
@@ -924,19 +1099,20 @@ public final class MainActivity extends Activity {
                 output.reset();
                 flushPending = false;
             }
-            if (connection != this || terminal == null) return;
+            if (!ownsWeb()) return;
             for (int offset = 0; offset < data.length; offset += OUTPUT_BATCH_SIZE) {
                 int length = Math.min(OUTPUT_BATCH_SIZE, data.length - offset);
                 String encoded = Base64.encodeToString(data, offset, length, Base64.NO_WRAP);
-                terminal.evaluateJavascript("window.netcattyWrite('" + encoded + "')", null);
+                web.evaluateJavascript("window.netcattyWrite('" + encoded + "')", null);
             }
         }
 
         @Override public void onStatus(String message) {
             ui.post(() -> {
-                if (connection != this) return;
-                shellConnected = "Connected".equals(message);
-                status.setText(shellConnected ? "Connected to " + profile.title() : message);
+                if (!sessions.containsKey(id) || ended) return;
+                if ("Connected".equals(message)) shellConnected = true;
+                updateStatus(shellConnected && "Connected".equals(message)
+                        ? "Connected to " + profile.title() : message);
             });
         }
 
@@ -944,20 +1120,18 @@ public final class MainActivity extends Activity {
             CountDownLatch answered = new CountDownLatch(1);
             AtomicBoolean trusted = new AtomicBoolean(false);
             ui.post(() -> {
-                if (connection != this || isFinishing()) {
+                if (!ownsWeb() || isFinishing()) {
                     answered.countDown();
                     return;
                 }
                 trustDialog = new AlertDialog.Builder(MainActivity.this)
                         .setTitle("Verify SSH host key")
-                        .setMessage(message)
+                        .setMessage(profile.title() + "\n\n" + message)
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Trust and connect", (dialog, which) -> trusted.set(true))
                         .create();
-                dismissTrust = () -> trustDialog.dismiss();
                 trustDialog.setOnDismissListener(dialog -> {
                     trustDialog = null;
-                    dismissTrust = null;
                     answered.countDown();
                 });
                 trustDialog.show();
@@ -973,13 +1147,12 @@ public final class MainActivity extends Activity {
 
         @Override public void onClosed() {
             ui.post(() -> {
-                if (connection != this) return;
+                if (!sessions.containsKey(id) || ended) return;
                 password = null;
-                connection = null;
-                if (dismissTrust != null) dismissTrust.run();
-                if (shellConnected) status.setText("SSH session ended");
-                stopButton.setText("Close");
-                connectButton.setEnabled(true);
+                ended = true;
+                dismissTrust();
+                if (shellConnected) updateStatus("SSH session ended");
+                else refreshWorkspacePanel();
             });
         }
     }

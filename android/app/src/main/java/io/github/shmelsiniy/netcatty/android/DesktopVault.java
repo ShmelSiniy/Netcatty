@@ -82,7 +82,7 @@ final class DesktopVault {
                     .put("updatedAt", System.currentTimeMillis())
                     .put("deviceId", deviceId)
                     .put("deviceName", "Android")
-                    .put("appVersion", "0.3.0")
+                    .put("appVersion", "0.4.0")
                     .put("algorithm", "AES-256-GCM")
                     .put("kdf", "PBKDF2")
                     .put("kdfIterations", ITERATIONS)

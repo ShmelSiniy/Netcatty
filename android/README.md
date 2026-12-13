@@ -3,9 +3,10 @@
 This build requires Android 8.0 (API 26) or later and an up-to-date Android
 System WebView for the terminal. It bundles the same xterm.js release as the
 desktop project and uses an Android-native SSH transport.
-It supports interactive SSH with a password, terminal shortcuts, server
-fingerprint verification, and local saved hosts. Saved hosts contain the
-address, port, and username. The app does not save SSH passwords.
+It supports interactive SSH with a password or an imported private key,
+terminal shortcuts, server fingerprint verification, and local saved hosts.
+Saved hosts contain the address, port, and username. The app does not save SSH
+passwords or key passphrases.
 
 On first connection, compare the SHA-256 fingerprint with the one supplied by
 your server administrator before approving it. The app refuses a subsequent
@@ -13,8 +14,28 @@ connection if that endpoint presents a different host key.
 
 Google Drive sync shares the desktop Netcatty vault. It imports direct SSH
 profiles, plain-text snippets, and supported terminal settings. The Android app
-does not resume running terminals, execute desktop scripts, import saved
+does not sync running terminals, execute desktop scripts, download saved
 passwords or private keys, or provide desktop features such as SFTP and plugins.
+
+## Keychain and workspaces
+
+Import an OpenSSH private key from **Keychain**. Choose it under **SSH
+authentication** when opening a host and enter the key passphrase if required.
+Android protects imported keys with AndroidKeyStore. Key selection applies to
+that connection and keys stay on the device.
+
+Open more hosts from **Vaults** while terminals are running. Switch via the
+tabs or **Workspaces**. The app keeps up to four sessions open. With two or more
+sessions, use **Split** to select a second panel. The layout stacks panels on
+narrow screens and places them side by side on wide screens.
+
+## AI provider
+
+Open **Settings → AI providers**, enter an OpenAI-compatible HTTPS base URL,
+the model ID, and an API key if required. Test the connection or save the settings
+for manual chat in **Catty**. The app stores the provider settings encrypted on
+the device. Only chat messages you submit are sent to the configured endpoint.
+Catty does not read terminal content or run commands.
 
 ## Build a signed debug APK
 
@@ -48,9 +69,12 @@ matching OAuth registration and cannot install over the existing package.
    `io.github.shmelsiniy.netcatty.android`, using the SHA-1 of the APK's signing
    certificate printed by the build. If the Google Cloud app is in testing
    mode, add your Google account to its test users.
-3. On a device with Google Play services, install the APK and tap **Connect
-   Google Drive**. Choose the same Google account that you use on the PC and
-   grant access.
+3. On a device with Google Play services, open **Settings → Google Drive
+   setup** to view the package and SHA-1 for the installed build. Tap
+   **Connect Google Drive** or **Reconnect Google Drive**, choose the same
+   Google account that you use on the PC, and grant access. If Google reports
+   a setup error, ask the owner of the desktop OAuth project to verify the
+   Android client and consent settings.
 
 Google Play services handles authorization using the Android package and
 certificate. No OAuth client secret is needed in the APK. The app requests

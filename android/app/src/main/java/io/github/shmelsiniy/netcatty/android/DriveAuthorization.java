@@ -1,7 +1,12 @@
 package io.github.shmelsiniy.netcatty.android;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.os.Build;
 import android.content.IntentSender;
 import android.os.Handler;
 import android.os.Looper;
@@ -20,6 +25,8 @@ import com.google.android.gms.common.api.Scope;
 import java.io.IOException;
 import java.net.URL;
 import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.util.Locale;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -41,8 +48,10 @@ final class DriveAuthorization implements AutoCloseable {
     private static final String APP_DATA = "https://www.googleapis.com/auth/drive.appdata";
     private static final String CHECK_URL = "https://www.googleapis.com/drive/v3/files"
             + "?spaces=appDataFolder&pageSize=1&fields=files%28id%29";
-    private static final String CANCELLED = "Google Drive authorization canceled.";
-    private static final String SETUP = "Check the Android OAuth registration for this package and signing certificate.";
+    private static final String INCOMPLETE = "Google did not finish authorization. Try again with the PC account. "
+            + "If the prompt closes immediately, open Google Drive setup.";
+    private static final String SETUP = "Open Google Drive setup and ask the desktop app owner "
+            + "to verify this APK’s Android OAuth registration.";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -76,13 +85,17 @@ final class DriveAuthorization implements AutoCloseable {
         }
         busy = true;
         listener.onDriveStatus("Requesting Google Drive access...", true, false);
-        client = Identity.getAuthorizationClient(activity.getApplicationContext());
-        AuthorizationRequest request = AuthorizationRequest.builder()
+        client = Identity.getAuthorizationClient(activity);
+        AuthorizationRequest.Builder request = AuthorizationRequest.builder()
                 .setRequestedScopes(Collections.singletonList(new Scope(APP_DATA)))
-                .setOptOutIncludingGrantedScopes(true)
-                .build();
-        client.authorize(request).addOnSuccessListener(this::handleResult)
-                .addOnFailureListener(this::authorizationFailed);
+                .setOptOutIncludingGrantedScopes(true);
+        // An explicit connection can switch accounts without revoking desktop grants.
+        if (operation == null) request.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT);
+        client.authorize(request.build()).addOnSuccessListener(this::handleResult)
+                .addOnFailureListener(this::authorizationFailed)
+                .addOnCanceledListener(() -> {
+                    if (activity != null) finish(INCOMPLETE, false);
+                });
     }
 
     private void handleResult(AuthorizationResult result) {
@@ -155,31 +168,85 @@ final class DriveAuthorization implements AutoCloseable {
         if (requestCode != REQUEST_DRIVE) return false;
         if (!awaitingConsent || activity == null) return true;
         awaitingConsent = false;
-        if (resultCode != Activity.RESULT_OK || data == null) {
-            finish(CANCELLED, false);
-        } else {
-            try {
-                handleResult(client.getAuthorizationResultFromIntent(data));
-            } catch (ApiException failure) {
-                authorizationFailed(failure);
+        // A canceled Android activity can still carry a precise Google API failure.
+        // Parse the status, but never consume a token after a non-OK result.
+        if (data == null) {
+            finish(INCOMPLETE, false);
+            return true;
+        }
+        try {
+            AuthorizationResult result = client.getAuthorizationResultFromIntent(data);
+            if (resultCode == Activity.RESULT_OK && result != null && !result.hasResolution()) {
+                handleResult(result);
+            } else {
+                finish(INCOMPLETE, false);
             }
+        } catch (ApiException failure) {
+            authorizationFailed(failure);
+        } catch (RuntimeException malformedResult) {
+            finish("Google returned an unreadable response. Update Google Play services and try again.", false);
         }
         return true;
     }
 
     private void authorizationFailed(Exception failure) {
         if (activity == null) return;
-        int code = failure instanceof ApiException ? ((ApiException) failure).getStatusCode() : -1;
+        // Never display raw exception messages or intent data from the identity provider.
+        if (failure instanceof ApiException) {
+            finish(statusForAuthorization(((ApiException) failure).getStatusCode()), false);
+        } else {
+            finish(INCOMPLETE, false);
+        }
+    }
+
+    static String statusForAuthorization(int code) {
+        String prefix = "Google authorization (" + code + "). ";
         switch (code) {
             case CommonStatusCodes.DEVELOPER_ERROR:
-                finish(SETUP, false);
-                break;
+                return prefix + SETUP;
             case CommonStatusCodes.CANCELED:
-                finish(CANCELLED, false);
-                break;
+                return prefix + INCOMPLETE;
+            case CommonStatusCodes.INVALID_ACCOUNT:
+            case CommonStatusCodes.SIGN_IN_REQUIRED:
+                return prefix + "Sign in to the Google account used on the PC and reconnect.";
+            case CommonStatusCodes.NETWORK_ERROR:
+            case CommonStatusCodes.TIMEOUT:
+                return prefix + "Check your network connection and try again.";
+            case ConnectionResult.SERVICE_DISABLED:
+            case ConnectionResult.SERVICE_VERSION_UPDATE_REQUIRED:
+                return prefix + "Enable or update Google Play services and retry.";
             default:
-                finish("Google authorization failed (" + code + "). Check your connection and account.", false);
+                return prefix + "Try again with the PC account. If this continues, " +
+                        "open Google Drive setup and check the OAuth configuration.";
         }
+    }
+
+    @SuppressWarnings("deprecation") // Android 8 exposes the installed certificate via GET_SIGNATURES.
+    static String signingFingerprint(Context context) {
+        try {
+            PackageManager packages = context.getPackageManager();
+            Signature[] signers;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageInfo info = packages.getPackageInfo(context.getPackageName(),
+                        PackageManager.GET_SIGNING_CERTIFICATES);
+                signers = info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
+            } else {
+                signers = packages.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES)
+                        .signatures;
+            }
+            if (signers != null && signers.length == 1) {
+                byte[] digest = MessageDigest.getInstance("SHA-1").digest(signers[0].toByteArray());
+                StringBuilder hex = new StringBuilder();
+                for (byte value : digest) {
+                    if (hex.length() > 0) hex.append(':');
+                    hex.append(String.format(Locale.ROOT, "%02X", value & 0xff));
+                }
+                return hex.toString();
+            }
+        } catch (PackageManager.NameNotFoundException | GeneralSecurityException | SecurityException ignored) {
+            // The build also prints the signing certificate when installation metadata is unavailable.
+        }
+        return "Unavailable. Check the APK with apksigner verify --print-certs.";
     }
 
     private static int checkAccess(String token) {
@@ -204,7 +271,7 @@ final class DriveAuthorization implements AutoCloseable {
         switch (code) {
             case 200: return "Google Drive app data access verified.";
             case 401: return "Google Drive authorization expired. Please reconnect.";
-            case 403: return "Access denied. Check Drive API activation and app data permission.";
+            case 403: return "Access denied (403). Open Google Drive setup to check the Drive API and app data permission.";
             case -1: return "Could not reach Google Drive. Check your connection.";
             default: return "Google Drive access check failed (HTTP " + code + ").";
         }

@@ -24,7 +24,7 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /** Private encrypted storage for data imported from the desktop sync file. */
 final class SyncedDataStore {
-    private static final String KEY_ALIAS = "netcatty.synced-data.v1";
+    private final String keyAlias;
     private static final byte[] MAGIC = { 'N', 'C', 'S', 1 };
     private static final int IV_BYTES = 12;
     private static final int TAG_BYTES = 16;
@@ -35,7 +35,16 @@ final class SyncedDataStore {
     private final AtomicFile file;
 
     SyncedDataStore(Context context) {
-        file = new AtomicFile(new File(context.getFilesDir(), "synced-data.bin"));
+        this(context, "synced-data.bin", "netcatty.synced-data.v1");
+    }
+
+    static SyncedDataStore forAi(Context context) {
+        return new SyncedDataStore(context, "ai-provider.bin", "netcatty.ai-provider.v1");
+    }
+
+    private SyncedDataStore(Context context, String filename, String keyAlias) {
+        this.keyAlias = keyAlias;
+        file = new AtomicFile(new File(context.getFilesDir(), filename));
     }
 
     JSONObject load() {
@@ -62,7 +71,11 @@ final class SyncedDataStore {
                 cipher.updateAAD(MAGIC);
                 byte[] plaintext = cipher.doFinal(encoded, MAGIC.length + IV_BYTES,
                         encoded.length - MAGIC.length - IV_BYTES);
-                return new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
+                try {
+                    return new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
+                } finally {
+                    java.util.Arrays.fill(plaintext, (byte) 0);
+                }
             } catch (IOException | GeneralSecurityException | JSONException | RuntimeException failure) {
                 return new JSONObject();
             }
@@ -76,7 +89,7 @@ final class SyncedDataStore {
             SecretKey key = existingKey();
             if (key == null) {
                 KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-                generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
+                generator.init(new KeyGenParameterSpec.Builder(keyAlias,
                         KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                         .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                         .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
@@ -104,10 +117,10 @@ final class SyncedDataStore {
         }
     }
 
-    private static SecretKey existingKey() throws GeneralSecurityException, IOException {
+    private SecretKey existingKey() throws GeneralSecurityException, IOException {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
-        java.security.Key key = store.getKey(KEY_ALIAS, null);
+        java.security.Key key = store.getKey(keyAlias, null);
         if (key == null) return null;
         if (!(key instanceof SecretKey)) throw new GeneralSecurityException("Invalid sync storage key");
         return (SecretKey) key;

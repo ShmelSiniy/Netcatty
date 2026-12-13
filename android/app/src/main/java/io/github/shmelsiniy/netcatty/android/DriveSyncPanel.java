@@ -2,6 +2,8 @@ package io.github.shmelsiniy.netcatty.android;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.graphics.Typeface;
 import android.text.InputType;
 import android.view.View;
@@ -30,6 +32,7 @@ final class DriveSyncPanel implements AutoCloseable {
     private boolean syncing;
     private boolean connected;
     private boolean uploadAvailable = true;
+    private AlertDialog setupDialog;
     private AlertDialog passphraseDialog;
     private EditText passphraseField;
 
@@ -50,6 +53,7 @@ final class DriveSyncPanel implements AutoCloseable {
         view.addView(authorizationStatus);
         connect = VaultStyle.button(activity, "Connect Google Drive", listener::onConnect, true);
         addButton(connect);
+        addButton(VaultStyle.button(activity, "Google Drive setup", this::showSetup, false));
         syncStatus = text("Download hosts, snippets and terminal settings from your PC, or send new hosts.", 14);
         syncStatus.setPadding(0, dp(14), 0, 0);
         syncStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -84,9 +88,43 @@ final class DriveSyncPanel implements AutoCloseable {
     private void updateButtons() {
         boolean enabled = !authorizing && !syncing;
         connect.setEnabled(enabled);
-        connect.setText(connected ? "Check Google Drive access" : "Connect Google Drive");
+        connect.setText(connected ? "Reconnect Google Drive" : "Connect Google Drive");
         download.setEnabled(enabled);
         upload.setEnabled(enabled && uploadAvailable);
+    }
+
+    private void showSetup() {
+        if (setupDialog != null) return;
+        String registration = "Android package\n" + activity.getPackageName()
+                + "\n\nSigning certificate SHA-1\n" + DriveAuthorization.signingFingerprint(activity);
+        String instructions = "Choose the same Google account you use in Netcatty on your PC. "
+                + "Allow access to app data. If Google closes the prompt or denies access, "
+                + "send the details below to the desktop app owner.\n\n"
+                + registration
+                + "\n\nFor the project owner\n"
+                + "1. In Google Cloud, select the project used by the desktop OAuth client. "
+                + "Another project cannot see the same private Drive folder.\n\n"
+                + "2. Enable Google Drive API. In Google Auth Platform → Clients, create an Android "
+                + "client with this package and SHA-1.\n\n"
+                + "3. In Data Access, configure drive.appdata. If the app is in testing, add the "
+                + "account under Audience → Test users. Then reconnect in Netcatty.";
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle("Google Drive setup")
+                .setMessage(instructions)
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Copy details", null)
+                .create();
+        setupDialog = dialog;
+        dialog.setOnDismissListener(ignored -> setupDialog = null);
+        dialog.show();
+        Button copy = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        copy.setTextColor(VaultStyle.TEXT);
+        copy.setOnClickListener(v -> {
+            ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
+            clipboard.setPrimaryClip(ClipData.newPlainText("Netcatty Android OAuth", registration));
+            copy.setText("Copied");
+        });
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(VaultStyle.MUTED);
     }
 
     private void requestPassphrase(boolean send) {
@@ -153,6 +191,7 @@ final class DriveSyncPanel implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (setupDialog != null) setupDialog.dismiss();
         if (passphraseField != null) passphraseField.getText().clear();
         if (passphraseDialog != null) passphraseDialog.dismiss();
     }

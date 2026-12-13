@@ -1,0 +1,138 @@
+package io.github.shmelsiniy.netcatty.android;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.util.List;
+
+/** A compact native overview of the currently open terminal sessions. */
+final class WorkspacePanel {
+    interface Listener {
+        void onOpen(String id);
+        void onClose(String id);
+        void onOpenHosts();
+    }
+
+    static final class SessionItem {
+        final String id;
+        final String title;
+        final String status;
+        final boolean selected;
+
+        SessionItem(String id, String title, String status, boolean selected) {
+            this.id = id;
+            this.title = title;
+            this.status = status;
+            this.selected = selected;
+        }
+    }
+
+    private final Activity activity;
+    private final Listener listener;
+    private final ScrollView view;
+    private final LinearLayout list;
+    private final TextView count;
+
+    WorkspacePanel(Activity activity, Listener listener) {
+        this.activity = activity;
+        this.listener = listener;
+        view = new ScrollView(activity);
+        view.setFillViewport(true);
+        view.setBackgroundColor(VaultStyle.BACKGROUND);
+        LinearLayout content = column();
+        content.setPadding(dp(16), dp(20), dp(16), dp(24));
+        view.addView(content);
+        TextView heading = text("Workspaces", 24, VaultStyle.TEXT);
+        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        content.addView(heading);
+        TextView subtitle = text("Open terminals", 14, VaultStyle.MUTED);
+        subtitle.setPadding(0, dp(4), 0, dp(16));
+        content.addView(subtitle);
+        Button newSession = VaultStyle.button(activity, "Open hosts", listener::onOpenHosts, true);
+        content.addView(newSession, new LinearLayout.LayoutParams(-1, dp(48)));
+        count = text("SESSIONS", 12, VaultStyle.MUTED);
+        count.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        count.setPadding(0, dp(24), 0, dp(8));
+        count.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        content.addView(count);
+        list = column();
+        content.addView(list);
+    }
+
+    View getView() { return view; }
+
+    void render(List<SessionItem> items) {
+        list.removeAllViews();
+        int size = items == null ? 0 : items.size();
+        count.setText("SESSIONS  ·  " + size);
+        if (size == 0) {
+            LinearLayout empty = column();
+            empty.setPadding(dp(16), dp(18), dp(16), dp(18));
+            empty.setBackground(VaultStyle.background(activity, VaultStyle.SURFACE, VaultStyle.BORDER, 10));
+            TextView title = text("No open terminals", 16, VaultStyle.TEXT);
+            title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            empty.addView(title);
+            TextView detail = text("Open a host to start a terminal session.", 14, VaultStyle.MUTED);
+            detail.setPadding(0, dp(5), 0, 0);
+            empty.addView(detail);
+            list.addView(empty);
+            return;
+        }
+        for (SessionItem item : items) addSession(item);
+    }
+
+    private void addSession(SessionItem item) {
+        LinearLayout card = column();
+        card.setPadding(dp(12), dp(12), dp(12), dp(10));
+        card.setBackground(VaultStyle.background(activity,
+                item.selected ? VaultStyle.SELECTED : VaultStyle.SURFACE,
+                item.selected ? VaultStyle.ACCENT : VaultStyle.BORDER, 10));
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+        cardParams.bottomMargin = dp(8);
+        list.addView(card, cardParams);
+        TextView title = text(item.title == null ? "Terminal" : item.title, 16, VaultStyle.TEXT);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(title);
+        TextView state = text((item.selected ? "Current · " : "")
+                + (item.status == null ? "" : item.status), 13, VaultStyle.MUTED);
+        state.setPadding(0, dp(3), 0, dp(8));
+        card.addView(state);
+        LinearLayout actions = new LinearLayout(activity);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        Button open = VaultStyle.button(activity, "Open", () -> listener.onOpen(item.id), false);
+        open.setContentDescription("Open " + title.getText());
+        actions.addView(open, new LinearLayout.LayoutParams(0, dp(48), 1));
+        Button close = VaultStyle.button(activity, "Close", () -> listener.onClose(item.id), false);
+        close.setContentDescription("Close " + title.getText());
+        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(0, dp(48), 1);
+        closeParams.leftMargin = dp(8);
+        actions.addView(close, closeParams);
+        card.addView(actions);
+    }
+
+    private LinearLayout column() {
+        LinearLayout result = new LinearLayout(activity);
+        result.setOrientation(LinearLayout.VERTICAL);
+        return result;
+    }
+
+    private TextView text(String value, int size, int color) {
+        TextView result = new TextView(activity);
+        result.setText(value);
+        result.setTextSize(size);
+        result.setTextColor(color);
+        return result;
+    }
+
+    private int dp(int value) { return VaultStyle.dp(activity, value); }
+}
