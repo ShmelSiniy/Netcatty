@@ -50,7 +50,7 @@ final class WorkspacePanel {
         LinearLayout content = column();
         content.setPadding(dp(16), dp(20), dp(16), dp(24));
         view.addView(content);
-        TextView heading = text("Workspaces", 24, VaultStyle.text(activity));
+        TextView heading = text("Sessions", 24, VaultStyle.text(activity));
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         content.addView(heading);
         TextView subtitle = text("Open terminals", 14, VaultStyle.muted(activity));

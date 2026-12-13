@@ -486,7 +486,7 @@ public final class MainActivity extends Activity {
         navigate(navigation, "Hosts", Page.HOSTS, R.drawable.vault_host, wide);
         navigate(navigation, "Keychain", Page.KEYCHAIN, R.drawable.vault_key, wide);
         navigate(navigation, "Snippets", Page.SNIPPETS, R.drawable.vault_snippet, wide);
-        navigate(navigation, wide ? "Workspaces" : "Sessions", Page.WORKSPACES, R.drawable.vault_host, wide);
+        navigate(navigation, "Sessions", Page.WORKSPACES, R.drawable.vault_host, wide);
         navigate(navigation, "Catty", Page.CATTY, R.drawable.vault_snippet, wide);
         if (wide) navigation.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
         if (wide) navigate(navigation, "Settings", Page.SETTINGS, R.drawable.vault_settings, true);
