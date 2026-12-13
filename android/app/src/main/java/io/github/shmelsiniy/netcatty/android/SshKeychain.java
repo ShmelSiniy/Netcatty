@@ -28,6 +28,8 @@ final class SshKeychain implements AutoCloseable {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private List<SshKeyStore.Entry> entries = new ArrayList<>();
     private SshKeyStore.Entry selected;
+    private String pendingKeyId;
+    private boolean entriesLoaded;
     private Button selector;
     private EditText secret;
     private LinearLayout container;
@@ -114,7 +116,7 @@ final class SshKeychain implements AutoCloseable {
         name.setFilters(new InputFilter[] { new InputFilter.LengthFilter(80) });
         VaultStyle.styleField(name);
         new AlertDialog.Builder(activity).setTitle("Import SSH private key")
-                .setMessage("Choose an OpenSSH or PEM private key. Encrypted keys require a passphrase when connecting.")
+                .setMessage("Choose an OpenSSH, PEM, or PuTTY PPK private key. Encrypted keys require a passphrase when connecting.")
                 .setView(name).setNegativeButton("Cancel", null)
                 .setPositiveButton("Import", (dialog, which) -> {
                     String label = name.getText().toString().replaceAll("\\p{Cntrl}", "").trim();
@@ -134,7 +136,7 @@ final class SshKeychain implements AutoCloseable {
                             reload();
                             report("SSH key imported. Select it under Authentication when connecting.");
                         } catch (Exception | LinkageError failure) {
-                            report("Import failed. Choose an OpenSSH or PEM private key up to 64 KiB.");
+                            report("Import failed. Choose a supported OpenSSH, PEM, or PPK private key up to 64 KiB.");
                         }
                     });
                 }).show();
@@ -162,7 +164,37 @@ final class SshKeychain implements AutoCloseable {
         select(null);
     }
 
+    void restoreSelection(String id) {
+        pendingKeyId = id;
+        selected = null;
+        if (id == null) select(null);
+        else if (entriesLoaded) resolvePendingKey();
+        else selector.setText("Loading saved SSH key…");
+    }
+
+    String selectedKeyId() {
+        return selected == null ? null : selected.id;
+    }
+
+    boolean isSavedKeyUnavailable() {
+        return pendingKeyId != null && selected == null;
+    }
+
+    private void resolvePendingKey() {
+        if (pendingKeyId == null) return;
+        for (SshKeyStore.Entry entry : entries) {
+            if (pendingKeyId.equals(entry.id)) {
+                select(entry);
+                return;
+            }
+        }
+        selected = null;
+        selector.setText("Saved SSH key unavailable — choose a key");
+        secret.setText("");
+    }
+
     private void select(SshKeyStore.Entry entry) {
+        pendingKeyId = null;
         selected = entry;
         secret.setText("");
         String caption = entry == null ? "SSH password" : "Key passphrase (if encrypted)";
@@ -198,9 +230,12 @@ final class SshKeychain implements AutoCloseable {
         activity.runOnUiThread(() -> {
             if (closed) return;
             entries = updated;
+            entriesLoaded = true;
             if (selected != null && entries.stream().noneMatch(entry -> entry.id.equals(selected.id))) {
-                resetSelection();
+                pendingKeyId = selected.id;
+                selected = null;
             }
+            resolvePendingKey();
             showEntries();
         });
     }

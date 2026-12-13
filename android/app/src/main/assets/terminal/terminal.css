@@ -2,6 +2,9 @@ html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background:
 body { display: flex; flex-direction: column; font-family: system-ui, sans-serif; }
 #terminal { flex: 1 1 auto; min-height: 0; padding: 6px; box-sizing: border-box; }
 #terminal .xterm { height: 100%; }
+.suggestions { flex: none; display: flex; gap: 4px; overflow-x: auto; padding: 4px; background: #161b22; }
+.suggestions[hidden] { display: none; }
+.suggestions button { flex: none; max-width: 80%; min-height: 44px; padding: 6px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid #465e79; border-radius: 8px; background: #202e40; color: #e6edf3; font: 14px system-ui, sans-serif; }
 .keys {
   flex: none;
   display: flex;
@@ -11,10 +14,11 @@ body { display: flex; flex-direction: column; font-family: system-ui, sans-serif
   padding: 3px 4px max(3px, env(safe-area-inset-bottom));
   background: #161b22;
   border-top: 1px solid #30363d;
-  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
   overscroll-behavior-x: contain;
 }
-.keys::-webkit-scrollbar { display: none; }
+.keys::-webkit-scrollbar { height: 3px; }
+.keys::-webkit-scrollbar-thumb { background: #61758b; border-radius: 3px; }
 .keys button {
   flex: 1 0 auto;
   min-width: 44px;

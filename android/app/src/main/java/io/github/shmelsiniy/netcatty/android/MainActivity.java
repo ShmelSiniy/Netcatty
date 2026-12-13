@@ -66,6 +66,7 @@ public final class MainActivity extends Activity {
     private LinearLayout terminalTabs;
     private LinearLayout sessionTabs;
     private Button splitButton;
+    private Button snippetsButton;
     private final Map<String, Connection> sessions = new LinkedHashMap<>();
     private static final int MAX_SESSIONS = 4;
     private Connection activeSession;
@@ -90,17 +91,16 @@ public final class MainActivity extends Activity {
     private EditText portField;
     private EditText userField;
     private EditText passwordField;
+    private android.widget.CheckBox rememberKey;
     private Button connectButton;
     private Button stopButton;
-    private DriveAuthorization driveAuthorization;
-    private DriveSyncPanel drivePanel;
+    private GitHubSyncPanel githubPanel;
+    private ObjectSyncPanel webdavPanel;
+    private ObjectSyncPanel s3Panel;
     private SyncedDataStore desktopStore;
-    private VaultMerge vaultMerge;
     private volatile JSONObject desktopData = new JSONObject();
     private volatile boolean hasNewDesktopData;
     private volatile boolean destroyed;
-    private boolean syncing;
-    private boolean driveBusy;
 
     @Override protected void attachBaseContext(Context base) {
         boolean dark = base.getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE)
@@ -127,6 +127,8 @@ public final class MainActivity extends Activity {
         sessionTabs = row();
         tabScroll.addView(sessionTabs);
         terminalTabs.addView(tabScroll, new LinearLayout.LayoutParams(0, -2, 1));
+        snippetsButton = button("Snippets", this::showTerminalSnippets);
+        terminalTabs.addView(snippetsButton);
         splitButton = button("Split", this::changeSplit);
         terminalTabs.addView(splitButton);
         stopButton = button("Close", () -> {
@@ -167,7 +169,6 @@ public final class MainActivity extends Activity {
         });
 
         desktopStore = new SyncedDataStore(this);
-        vaultMerge = new VaultMerge(this);
         Thread loadDesktop = new Thread(() -> {
             JSONObject stored = desktopStore.load();
             ui.post(() -> {
@@ -179,7 +180,12 @@ public final class MainActivity extends Activity {
         }, "load-desktop-settings");
         loadDesktop.start();
         buildForm();
-        driveAuthorization = new DriveAuthorization(this, this::updateDriveStatus);
+        githubPanel = new GitHubSyncPanel(this,
+                (body, passphrase) -> saveDesktopSnapshot(DesktopVault.decrypt(body, passphrase)));
+        webdavPanel = new ObjectSyncPanel(this, false,
+                (body, passphrase) -> saveDesktopSnapshot(DesktopVault.decrypt(body, passphrase)));
+        s3Panel = new ObjectSyncPanel(this, true,
+                (body, passphrase) -> saveDesktopSnapshot(DesktopVault.decrypt(body, passphrase)));
         renderWorkspace();
         updateSessionViews();
         setContentView(root);
@@ -214,6 +220,11 @@ public final class MainActivity extends Activity {
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         passwordField.setSaveEnabled(false);
         form.addView(keychain.selector(passwordField));
+        rememberKey = new android.widget.CheckBox(this);
+        rememberKey.setText("Remember SSH key for this host");
+        rememberKey.setTextColor(VaultStyle.text(this));
+        rememberKey.setMinHeight(dp(48));
+        form.addView(rememberKey);
         passwordField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
         passwordField.setOnEditorActionListener((view, action, event) -> {
             if (action != android.view.inputmethod.EditorInfo.IME_ACTION_GO) return false;
@@ -230,81 +241,6 @@ public final class MainActivity extends Activity {
         removeHost = button("Remove saved host", this::removeSelectedProfile);
         removeHost.setVisibility(View.GONE);
         form.addView(removeHost);
-        drivePanel = new DriveSyncPanel(this, new DriveSyncPanel.Listener() {
-            @Override public void onConnect(boolean chooseAccount) {
-                hideKeyboard();
-                driveAuthorization.connect(chooseAccount);
-            }
-
-            @Override public void onSync(char[] passphrase, boolean upload) {
-                startDriveSync(passphrase, upload);
-            }
-        });
-
-    }
-
-    private void updateDriveStatus(String message, boolean busy, boolean connected) {
-        driveBusy = busy;
-        if (syncing) {
-            drivePanel.setSyncStatus(message, busy);
-            if (!busy) {
-                syncing = false;
-                drivePanel.setAuthorizationStatus(connected ? "Google Drive connected."
-                        : "Google Drive authorization is required to sync.", false, connected);
-            }
-        } else {
-            drivePanel.setAuthorizationStatus(message, busy, connected);
-        }
-    }
-
-    private void startDriveSync(char[] passphrase, boolean upload) {
-        JSONArray local = upload ? profiles() : null;
-        if (passphrase.length == 0 || (upload && local.length() == 0)) {
-            Arrays.fill(passphrase, '\0');
-            drivePanel.setSyncStatus(passphrase.length == 0 ? "Enter the PC sync passphrase."
-                    : "Save at least one host before sending hosts to the PC.", false);
-            return;
-        }
-        syncing = true;
-        String actorId = syncActorId();
-        driveAuthorization.authorize(new DriveAuthorization.Operation() {
-            @Override public String run(String token) throws IOException, GeneralSecurityException {
-                DriveVaultClient client = new DriveVaultClient(token);
-                DriveVaultClient.Snapshot remote = client.download();
-                JSONObject payload = DesktopVault.decrypt(remote.body, passphrase);
-                try {
-                    if (upload) return sendNewProfiles(client, remote, payload, local, actorId, passphrase);
-                    return saveDesktopSnapshot(payload);
-                } catch (JSONException malformed) {
-                    throw new DriveVaultClient.SyncFailure("The desktop vault contains unsupported data.");
-                }
-            }
-
-            @Override public void clear() {
-                Arrays.fill(passphrase, '\0');
-            }
-        });
-    }
-
-    private String syncActorId() {
-        String actor = getPreferences(MODE_PRIVATE).getString("sync_actor_id", null);
-        if (actor == null) {
-            actor = UUID.randomUUID().toString();
-            getPreferences(MODE_PRIVATE).edit().putString("sync_actor_id", actor).apply();
-        }
-        return actor;
-    }
-
-    private String sendNewProfiles(DriveVaultClient client, DriveVaultClient.Snapshot remote,
-                                   JSONObject payload, JSONArray local, String actorId, char[] passphrase)
-            throws IOException, JSONException, GeneralSecurityException {
-        JSONObject merged = vaultMerge.merge(payload, local, actorId);
-        int added = merged.getInt("added");
-        if (added == 0) return "All saved Android hosts already exist on the PC.";
-        JSONObject metadata = new JSONObject(remote.body).getJSONObject("meta");
-        String encrypted = DesktopVault.encrypt(merged.getJSONObject("payload"), metadata, passphrase, actorId);
-        client.update(remote, encrypted, this::ensureActive);
-        return "Sent " + added + " new SSH hosts. Sync Google Drive on the PC to receive them.";
     }
 
     private String saveDesktopSnapshot(JSONObject payload)
@@ -343,9 +279,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (keychain.onActivityResult(requestCode, resultCode, data)) return;
-        if (!driveAuthorization.onActivityResult(requestCode, resultCode, data)) {
-            super.onActivityResult(requestCode, resultCode, data);
-        }
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     private EditText field(LinearLayout form, String name, int type) {
@@ -416,6 +350,7 @@ public final class MainActivity extends Activity {
                     return;
                 }
             }
+            if (!rememberKeyFor(profile)) return;
             JSONObject entry = new JSONObject().put("host", profile.host)
                     .put("port", profile.port).put("user", profile.user);
             if (selectedLocalIndex >= 0) list.put(selectedLocalIndex, entry);
@@ -453,8 +388,8 @@ public final class MainActivity extends Activity {
     }
 
     private void changeTheme(boolean dark) {
-        if (driveBusy) {
-            new AlertDialog.Builder(this).setMessage("Wait for Google Drive to finish before changing the theme.")
+        if (githubPanel.isBusy()) {
+            new AlertDialog.Builder(this).setMessage("Wait for sync to finish before changing the theme.")
                     .setPositiveButton("OK", null)
                     .show();
             return;
@@ -475,6 +410,11 @@ public final class MainActivity extends Activity {
         recreate();
     }
 
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (githubPanel != null) githubPanel.onRequestPermissionsResult(requestCode);
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean(SHOW_SETTINGS, page == Page.SETTINGS);
         super.onSaveInstanceState(state);
@@ -484,8 +424,9 @@ public final class MainActivity extends Activity {
         if (formView.getParent() instanceof LinearLayout) {
             ((LinearLayout) formView.getParent()).removeView(formView);
         }
-        View drive = drivePanel.getView();
-        if (drive.getParent() instanceof LinearLayout) ((LinearLayout) drive.getParent()).removeView(drive);
+        detach(githubPanel.getView());
+        detach(webdavPanel.getView());
+        detach(s3Panel.getView());
         detach(aiPanel.getView());
         detach(workspacePanel.getView());
         workspace.removeAllViews();
@@ -499,10 +440,14 @@ public final class MainActivity extends Activity {
         if (wide) {
             workspace.addView(navigation, new LinearLayout.LayoutParams(dp(160), -1));
         } else {
+            LinearLayout mobileNavigation = row();
+            mobileNavigation.setGravity(Gravity.CENTER_VERTICAL);
             HorizontalScrollView navigationScroll = new HorizontalScrollView(this);
             navigationScroll.setHorizontalScrollBarEnabled(false);
             navigationScroll.addView(navigation);
-            workspace.addView(navigationScroll, new LinearLayout.LayoutParams(-1, -2));
+            mobileNavigation.addView(navigationScroll, new LinearLayout.LayoutParams(0, -2, 1));
+            navigate(mobileNavigation, "Settings", Page.SETTINGS, R.drawable.vault_settings, false);
+            workspace.addView(mobileNavigation, new LinearLayout.LayoutParams(-1, -2));
         }
         if (wide) {
             LinearLayout brand = row();
@@ -519,25 +464,42 @@ public final class MainActivity extends Activity {
         navigate(navigation, "Hosts", Page.HOSTS, R.drawable.vault_host, wide);
         navigate(navigation, "Keychain", Page.KEYCHAIN, R.drawable.vault_key, wide);
         navigate(navigation, "Snippets", Page.SNIPPETS, R.drawable.vault_snippet, wide);
-        navigate(navigation, "Workspaces", Page.WORKSPACES, R.drawable.vault_host, wide);
+        navigate(navigation, wide ? "Workspaces" : "Sessions", Page.WORKSPACES, R.drawable.vault_host, wide);
         navigate(navigation, "Catty", Page.CATTY, R.drawable.vault_snippet, wide);
         if (wide) navigation.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
-        navigate(navigation, "Settings", Page.SETTINGS, R.drawable.vault_settings, wide);
+        if (wide) navigate(navigation, "Settings", Page.SETTINGS, R.drawable.vault_settings, true);
 
         pageBody = column();
-        pageBody.setBackground(VaultStyle.background(this, VaultStyle.surface(this), VaultStyle.border(this), 10));
+        pageBody.setBackground(VaultStyle.glass(this, true));
         pageBody.setClipToOutline(true);
         workspace.addView(pageBody, wide ? new LinearLayout.LayoutParams(0, -1, 1)
                 : new LinearLayout.LayoutParams(-1, 0, 1));
         if (page == Page.SETTINGS) {
             LinearLayout content = scrollContent(pageBody);
-            content.addView(heading("Settings"));
+            TextView title = heading("Settings");
+            title.setPadding(0, dp(4), 0, dp(12));
+            content.addView(title);
+            TextView appearance = label("Appearance", 15);
+            appearance.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            appearance.setPadding(0, dp(8), 0, dp(8));
+            content.addView(appearance);
             content.addView(button(VaultStyle.isDark(this) ? "Theme · Dark" : "Theme · Light", this::chooseTheme));
             content.addView(button("AI providers", () -> {
                 page = Page.AI_SETTINGS;
                 renderWorkspace();
             }));
-            content.addView(drive);
+            TextView syncTitle = label("Cloud sync", 15);
+            syncTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            syncTitle.setPadding(0, dp(20), 0, dp(10));
+            content.addView(syncTitle);
+            content.addView(githubPanel.getView());
+            LinearLayout.LayoutParams webdavSize = new LinearLayout.LayoutParams(-1, -2);
+            webdavSize.topMargin = dp(12);
+            content.addView(webdavPanel.getView(), webdavSize);
+            LinearLayout.LayoutParams s3Size = new LinearLayout.LayoutParams(-1, -2);
+            s3Size.topMargin = dp(12);
+            content.addView(s3Panel.getView(), s3Size);
+
         } else if (page == Page.KEYCHAIN) {
             keychain.render(scrollContent(pageBody));
         } else if (page == Page.WORKSPACES) {
@@ -585,8 +547,8 @@ public final class MainActivity extends Activity {
             item.setCompoundDrawablePadding(dp(8));
         }
         boolean selected = page == destination || (destination == Page.SETTINGS && page == Page.AI_SETTINGS);
-        int fill = selected ? VaultStyle.selected(this) : VaultStyle.backgroundColor(this);
-        item.setBackground(VaultStyle.background(this, fill, 0, 6));
+        item.setBackground(selected ? VaultStyle.glass(this, false)
+                : VaultStyle.background(this, android.graphics.Color.TRANSPARENT, 0, 14));
         item.setSelected(selected);
         LinearLayout.LayoutParams size = wide ? new LinearLayout.LayoutParams(-1, dp(48))
                 : new LinearLayout.LayoutParams(-2, dp(48));
@@ -629,9 +591,7 @@ public final class MainActivity extends Activity {
         hosts.addView(tools);
         LinearLayout context = row();
         context.setPadding(dp(13), 0, dp(10), 0);
-        TextView breadcrumb = label("All hosts", 13);
-        breadcrumb.setTextColor(VaultStyle.isDark(this) ? VaultStyle.accent(this) : 0xff087655);
-        context.addView(breadcrumb, new LinearLayout.LayoutParams(0, -2, 1));
+        context.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         context.addView(button("Quick Connect", () -> openEditor(null, "Quick Connect", -1)));
         hosts.addView(context);
         hostList = scrollContent(hosts);
@@ -664,13 +624,28 @@ public final class MainActivity extends Activity {
             hostList.addView(label(query.isEmpty() ? "No hosts yet. Add a host or download your PC vault in Settings."
                     : "No matching hosts.", 14));
         }
+        java.util.Set<String> collapsed = new java.util.HashSet<>(
+                getPreferences(MODE_PRIVATE).getStringSet("collapsed_host_groups", java.util.Collections.emptySet()));
         for (Map.Entry<String, List<Runnable>> group : grouped.entrySet()) {
+            boolean expanded = !collapsed.contains(group.getKey());
             LinearLayout heading = row();
             heading.setPadding(dp(2), dp(4), dp(6), dp(3));
-            heading.addView(label(group.getKey(), 13), new LinearLayout.LayoutParams(0, -2, 1));
+            heading.setMinimumHeight(dp(48));
+            heading.setFocusable(true);
+            heading.setContentDescription(group.getKey() + (expanded ? ", expanded" : ", collapsed")
+                    + ", " + group.getValue().size() + " hosts");
+            heading.addView(label((expanded ? "▾  " : "▸  ") + group.getKey(), 13),
+                    new LinearLayout.LayoutParams(0, -2, 1));
             heading.addView(label(Integer.toString(group.getValue().size()), 12));
+            heading.setOnClickListener(v -> {
+                java.util.Set<String> next = new java.util.HashSet<>(
+                        getPreferences(MODE_PRIVATE).getStringSet("collapsed_host_groups", java.util.Collections.emptySet()));
+                if (!next.add(group.getKey())) next.remove(group.getKey());
+                getPreferences(MODE_PRIVATE).edit().putStringSet("collapsed_host_groups", next).apply();
+                updateHostList();
+            });
             hostList.addView(heading);
-            group.getValue().forEach(Runnable::run);
+            if (expanded) group.getValue().forEach(Runnable::run);
         }
     }
 
@@ -719,7 +694,10 @@ public final class MainActivity extends Activity {
         portField.setText(profile == null ? "22" : Integer.toString(profile.port));
         userField.setText(profile == null ? "" : profile.user);
         passwordField.setText("");
-        keychain.resetSelection();
+        String savedKey = profile == null ? null : getPreferences(MODE_PRIVATE)
+                .getString(keyPreference(profile), null);
+        rememberKey.setChecked(savedKey != null);
+        keychain.restoreSelection(savedKey);
         removeHost.setVisibility(index >= 0 ? View.VISIBLE : View.GONE);
         editorTitle.setText(title.isEmpty() ? "New Host" : title);
         hideKeyboard();
@@ -777,6 +755,35 @@ public final class MainActivity extends Activity {
         target.web.evaluateJavascript("window.netcattyPaste(" + JSONObject.quote(command) + ")", null);
     }
 
+    private void showTerminalSnippets() {
+        JSONArray snippets = desktopData.optJSONArray("snippets");
+        if (snippets == null || snippets.length() == 0) {
+            new AlertDialog.Builder(this).setTitle("Snippets")
+                    .setMessage("No snippets downloaded. In Settings, download the vault from your PC.")
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        List<JSONObject> items = new ArrayList<>();
+        for (int i = 0; i < snippets.length(); i++) {
+            JSONObject snippet = snippets.optJSONObject(i);
+            if (snippet != null) items.add(snippet);
+        }
+        String[] names = new String[items.size()];
+        for (int i = 0; i < items.size(); i++) names[i] = items.get(i).optString("label", "Snippet");
+        new AlertDialog.Builder(this).setTitle("Snippets")
+                .setItems(names, (dialog, index) -> {
+                    JSONObject item = items.get(index);
+                    String command = item.optString("command");
+                    new AlertDialog.Builder(this).setTitle(item.optString("label", "Snippet"))
+                            .setMessage(command)
+                            .setNegativeButton("Cancel", null)
+                            .setNeutralButton("Copy", (ignored, which) -> copySnippet(command))
+                            .setPositiveButton("Insert into terminal", (ignored, which) -> insertSnippet(command))
+                            .show();
+                }).setNegativeButton("Close", null).show();
+
+    }
+
     private void copySnippet(String command) {
         ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         ClipData clip = ClipData.newPlainText("Netcatty snippet", command);
@@ -786,6 +793,35 @@ public final class MainActivity extends Activity {
         clipboard.setPrimaryClip(clip);
     }
 
+    private String keyPreference(Profile profile) {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            String identity = profile.host.toLowerCase(Locale.ROOT) + "\\n" + profile.port + "\\n" + profile.user;
+            byte[] hash = digest.digest(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return "ssh_key_" + android.util.Base64.encodeToString(hash,
+                    android.util.Base64.URL_SAFE | android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING);
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    private boolean rememberKeyFor(Profile profile) {
+        String id = keychain.selectedKeyId();
+        if (keychain.isSavedKeyUnavailable()) {
+            status.setText("Saved SSH key is unavailable. Select a key before connecting.");
+            return false;
+        }
+        if (rememberKey.isChecked() && id == null) {
+            status.setText("Choose an SSH key to remember.");
+            return false;
+        }
+        android.content.SharedPreferences.Editor editor = getPreferences(MODE_PRIVATE).edit();
+        if (rememberKey.isChecked()) editor.putString(keyPreference(profile), id);
+        else editor.remove(keyPreference(profile));
+        editor.apply();
+        return true;
+    }
+
     private void startConnection() {
         if (sessions.size() >= MAX_SESSIONS) {
             status.setText("Close a workspace before opening another terminal.");
@@ -793,6 +829,7 @@ public final class MainActivity extends Activity {
         }
         Profile profile = readProfile();
         if (profile == null) return;
+        if (!rememberKeyFor(profile)) return;
         SshTerminalSession.KeySource key = keychain.selectedKey();
         Connection item = new Connection(profile, passwordField.getText().toString(), key);
         passwordField.setText("");
@@ -919,8 +956,10 @@ public final class MainActivity extends Activity {
             split = false;
             splitPartner = null;
         }
+        terminalTabs.setVisibility(showing ? View.VISIBLE : View.GONE);
         workspace.setVisibility(showing ? View.GONE : View.VISIBLE);
         terminalView.setVisibility(showing ? View.VISIBLE : View.GONE);
+        snippetsButton.setVisibility(showing ? View.VISIBLE : View.GONE);
         stopButton.setVisibility(showing && !split ? View.VISIBLE : View.GONE);
         splitButton.setVisibility(showing && canSplit ? View.VISIBLE : View.GONE);
         splitButton.setText(split ? "Unsplit" : "Split");
@@ -1002,9 +1041,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
-        drivePanel.close();
-        vaultMerge.close();
-        driveAuthorization.close();
+        githubPanel.close();
+        webdavPanel.close();
+        s3Panel.close();
         aiPanel.close();
         keychain.close();
         for (Connection item : new ArrayList<>(sessions.values())) closeSession(item);
@@ -1061,6 +1100,11 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public String preferences() {
             JSONObject settings = desktopData.optJSONObject("terminal");
             return settings == null ? "{}" : settings.toString();
+        }
+
+        @JavascriptInterface public String snippets() {
+            JSONArray snippets = desktopData.optJSONArray("snippets");
+            return snippets == null ? "[]" : snippets.toString();
         }
 
         @JavascriptInterface public void ready() {

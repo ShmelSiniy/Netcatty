@@ -1,0 +1,370 @@
+package io.github.shmelsiniy.netcatty.android;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import org.json.JSONException;
+
+import java.io.IOException;
+import java.security.GeneralSecurityException;
+import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+
+/** Activity-owned GitHub sign-in and explicit vault downloads. */
+final class GitHubSyncPanel implements AutoCloseable {
+    interface Importer {
+        String save(String envelope, char[] passphrase)
+                throws IOException, GeneralSecurityException, JSONException;
+    }
+
+    private static final String ACTIVATION = "https://github.com/login/device";
+    private static final int NOTIFICATION_REQUEST = 4023;
+    private static final String NOTIFICATION_CHANNEL = "github_signin";
+    private static final int NOTIFICATION_ID = 4023;
+    private final Activity activity;
+    private final Importer importer;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final LinearLayout view;
+    private final TextView status;
+    private final Button connect;
+    private final Button useToken;
+    private final Button download;
+    private final Button disconnect;
+    private String token;
+    private Future<?> running;
+    private int authorizationAttempt;
+    private AlertDialog dialog;
+    private boolean blocked;
+    private boolean closed;
+
+    GitHubSyncPanel(Activity activity, Importer importer) {
+        this.activity = activity;
+        this.importer = importer;
+        view = new LinearLayout(activity);
+        view.setOrientation(LinearLayout.VERTICAL);
+        view.setBackground(VaultStyle.glass(activity, false));
+        int padding = VaultStyle.dp(activity, 16);
+        view.setPadding(padding, padding, padding, padding);
+        TextView title = new TextView(activity);
+        title.setText("GitHub Gist");
+        title.setTextSize(17);
+        title.setTextColor(VaultStyle.text(activity));
+        view.addView(title);
+        status = new TextView(activity);
+        status.setTextColor(VaultStyle.muted(activity));
+        status.setText("Download the encrypted vault synced by Netcatty on your PC.");
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        view.addView(status);
+        connect = addButton("Connect GitHub", this::connect, true);
+        useToken = addButton("Use GitHub access token", this::configureToken, false);
+        download = addButton("Download from GitHub", this::requestPassphrase, false);
+        disconnect = addButton("Disconnect GitHub", () -> {
+            token = null;
+            status.setText("Disconnected from GitHub.");
+            updateButtons();
+        }, false);
+        updateButtons();
+    }
+
+    View getView() { return view; }
+
+    boolean isBusy() { return running != null; }
+
+    void setBlocked(boolean blocked) {
+        this.blocked = blocked;
+        updateButtons();
+    }
+
+    private void connect() {
+        if (closed || blocked || isBusy() || dialog != null) return;
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            if (activity.shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS)) {
+                new AlertDialog.Builder(activity)
+                        .setMessage("Allow notifications to return to Netcatty after GitHub sign-in. You can also return manually.")
+                        .setPositiveButton("Continue", (dialog, which) -> activity.requestPermissions(
+                                new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_REQUEST))
+                        .setNegativeButton("Not now", (dialog, which) -> beginAuthorization(BuildConfig.GITHUB_OAUTH_CLIENT_ID))
+                        .show();
+            } else {
+                activity.requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_REQUEST);
+            }
+        } else {
+            beginAuthorization(BuildConfig.GITHUB_OAUTH_CLIENT_ID);
+        }
+    }
+
+    boolean onRequestPermissionsResult(int requestCode) {
+        if (requestCode != NOTIFICATION_REQUEST) return false;
+        if (!closed && !blocked && !isBusy()) beginAuthorization(BuildConfig.GITHUB_OAUTH_CLIENT_ID);
+        return true;
+    }
+
+    private void configureToken() {
+        if (closed || blocked || isBusy() || dialog != null) return;
+        prompt("GitHub access token",
+                "Enter a classic personal access token with the gist scope for the account used on your PC.",
+                "Use token", input -> {
+                    String candidate = new String(input).trim();
+                    Arrays.fill(input, '\0');
+                    if (!candidate.matches("[A-Za-z0-9_]{20,255}")) {
+                        status.setText("Enter a valid GitHub access token.");
+                        return;
+                    }
+                    token = candidate;
+                    status.setText("Access token set for this app session. Download to verify access.");
+                    updateButtons();
+                });
+    }
+
+    private void beginAuthorization(String clientId) {
+        if (blocked || closed || isBusy()) return;
+        int attempt = ++authorizationAttempt;
+        status.setText("Requesting a GitHub activation code…");
+        FutureTask<Void> task = new FutureTask<>(() -> {
+            boolean waitingForApproval = false;
+            try {
+                GitHubVaultClient.DeviceGrant grant = GitHubVaultClient.start(clientId);
+                waitingForApproval = true;
+                main.post(() -> {
+                    if (!closed && attempt == authorizationAttempt) showActivation(grant.userCode);
+                });
+                String accessToken = GitHubVaultClient.awaitToken(clientId, grant);
+                main.post(() -> {
+                    if (!closed && attempt == authorizationAttempt) {
+                        token = accessToken;
+                        finish("GitHub connected for this app session.");
+                        notifyConnected();
+                    }
+                });
+            } catch (GitHubVaultClient.Failure failure) {
+                main.post(() -> {
+                    if (attempt == authorizationAttempt) finish(failure.getMessage());
+                });
+            } catch (IOException | JSONException failure) {
+                String reason;
+                if (failure instanceof javax.net.ssl.SSLException) reason = "Secure connection failed";
+                else if (failure instanceof java.net.UnknownHostException) reason = "GitHub DNS lookup failed";
+                else if (failure instanceof java.net.SocketTimeoutException) reason = "Connection to GitHub timed out";
+                else if (failure instanceof java.net.ConnectException) reason = "Could not connect to GitHub";
+                else if (failure instanceof JSONException) reason = "Unexpected response from GitHub";
+                else reason = "Network error (" + failure.getClass().getSimpleName() + ")";
+                String stage = waitingForApproval ? "waiting for approval" : "requesting activation code";
+                android.util.Log.w("NetcattyGitHub", "Authorization failed while " + stage
+                        + "; error type: " + failure.getClass().getSimpleName());
+                String message = reason + " (" + stage + "). Check the emulator network and try again.";
+                main.post(() -> {
+                    if (attempt == authorizationAttempt) finish(message);
+                });
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+            }
+            return null;
+        });
+        launch(task);
+    }
+
+    private void showActivation(String userCode) {
+        AlertDialog activation = new AlertDialog.Builder(activity)
+                .setTitle("Activate GitHub")
+                .setMessage("Open GitHub, sign in with the account used on your PC, and enter this code.\n\n"
+                        + userCode + "\n\nReturn here after approving access.")
+                .setPositiveButton("Open GitHub", null)
+                .setNeutralButton("Copy code", null)
+                .setNegativeButton("Cancel", (ignored, which) -> cancelAuthorization())
+                .create();
+        dialog = activation;
+        activation.setOnCancelListener(ignored -> cancelAuthorization());
+        activation.show();
+        activation.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            try {
+                Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(ACTIVATION))
+                        .addCategory(Intent.CATEGORY_BROWSABLE)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(browser);
+            } catch (ActivityNotFoundException | SecurityException unavailable) {
+                activation.setMessage("Visit " + ACTIVATION + " in a browser and enter " + userCode + ".");
+            }
+        });
+        activation.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
+            if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("GitHub activation code", userCode));
+        });
+        status.setText("Waiting for approval on GitHub…");
+    }
+
+    private void notifyConnected() {
+        android.app.NotificationManager manager = activity.getSystemService(android.app.NotificationManager.class);
+        if (manager == null || !manager.areNotificationsEnabled()) return;
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+        manager.createNotificationChannel(new android.app.NotificationChannel(
+                NOTIFICATION_CHANNEL, "GitHub sign-in", android.app.NotificationManager.IMPORTANCE_DEFAULT));
+        Intent back = new Intent(activity, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        android.app.PendingIntent pending = android.app.PendingIntent.getActivity(activity, 0, back,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+        android.app.Notification notification = new android.app.Notification.Builder(activity, NOTIFICATION_CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("GitHub connected")
+                .setContentText("Tap to return to Netcatty and download your vault.")
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .build();
+        try {
+            manager.notify(NOTIFICATION_ID, notification);
+        } catch (SecurityException ignored) {
+            // The user can still return manually if notification permission was revoked.
+        }
+    }
+
+    private void cancelAuthorization() {
+        if (running != null) {
+            authorizationAttempt++;
+            running.cancel(true);
+            finish("GitHub sign-in cancelled.");
+        }
+    }
+
+    private void requestPassphrase() {
+        if (closed || blocked || isBusy() || token == null || dialog != null) return;
+        prompt("Sync passphrase", "Enter the PC sync passphrase to download hosts, snippets and terminal settings.",
+                "Download", this::startDownload);
+    }
+
+    private void startDownload(char[] passphrase) {
+        if (closed || blocked || isBusy() || token == null || passphrase.length == 0) {
+            if (passphrase.length == 0) status.setText("Enter the PC sync passphrase.");
+            Arrays.fill(passphrase, '\0');
+            return;
+        }
+        status.setText("Downloading the GitHub vault…");
+        String accessToken = token;
+        FutureTask<Void> task = new FutureTask<Void>(() -> {
+            try {
+                String body = GitHubVaultClient.download(accessToken);
+                if (Thread.currentThread().isInterrupted()) return null;
+                String message = importer.save(body, passphrase);
+                main.post(() -> finish(message));
+            } catch (GitHubVaultClient.Failure failure) {
+                main.post(() -> {
+                    if (failure.unauthorized) token = null;
+                    finish(failure.getMessage());
+                });
+            } catch (GeneralSecurityException | JSONException failure) {
+                main.post(() -> finish("Could not unlock the PC vault. Check the sync passphrase and try again."));
+            } catch (IOException failure) {
+                main.post(() -> finish("Could not download or save the GitHub vault. Try again."));
+            } finally {
+                Arrays.fill(passphrase, '\0');
+            }
+            return null;
+        }) {
+            @Override protected void done() {
+                if (isCancelled()) Arrays.fill(passphrase, '\0');
+            }
+        };
+        launch(task);
+    }
+
+    private interface Input {
+        void accept(char[] value);
+    }
+
+    private void prompt(String title, String explanation, String action, Input handler) {
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int padding = VaultStyle.dp(activity, 24);
+        content.setPadding(padding, VaultStyle.dp(activity, 12), padding, 0);
+        TextView description = new TextView(activity);
+        description.setText(explanation);
+        description.setTextColor(VaultStyle.muted(activity));
+        content.addView(description);
+        EditText field = new EditText(activity);
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        field.setSaveEnabled(false);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        VaultStyle.styleField(field);
+        content.addView(field);
+        AlertDialog prompt = new AlertDialog.Builder(activity).setTitle(title).setView(content)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton(action, (ignored, which) -> {
+                    char[] value = new char[field.length()];
+                    field.getText().getChars(0, field.length(), value, 0);
+                    field.getText().clear();
+                    handler.accept(value);
+                }).create();
+        dialog = prompt;
+        prompt.setOnDismissListener(ignored -> {
+            field.getText().clear();
+            if (dialog == prompt) dialog = null;
+        });
+        prompt.show();
+    }
+
+    private Button addButton(String label, Runnable action, boolean primary) {
+        Button button = VaultStyle.button(activity, label, action, primary);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = VaultStyle.dp(activity, 8);
+        view.addView(button, params);
+        return button;
+    }
+
+    private void launch(FutureTask<Void> task) {
+        running = task;
+        updateButtons();
+        worker.execute(task);
+    }
+
+    private void finish(String message) {
+        if (closed || running == null) return;
+        running = null;
+        if (dialog != null) {
+            dialog.dismiss();
+            dialog = null;
+        }
+        status.setText(message);
+        updateButtons();
+    }
+
+    private void updateButtons() {
+        boolean enabled = !closed && !blocked && !isBusy();
+        connect.setEnabled(enabled);
+        connect.setText(token == null ? "Connect GitHub" : "Reconnect GitHub");
+        useToken.setEnabled(enabled);
+        download.setEnabled(enabled && token != null);
+        disconnect.setVisibility(token == null ? View.GONE : View.VISIBLE);
+        disconnect.setEnabled(enabled);
+    }
+
+    @Override public void close() {
+        android.app.NotificationManager manager = activity.getSystemService(android.app.NotificationManager.class);
+        if (manager != null) manager.cancel(NOTIFICATION_ID);
+        closed = true;
+        token = null;
+        if (running != null) running.cancel(true);
+        if (dialog != null) dialog.dismiss();
+        worker.shutdownNow();
+        main.removeCallbacksAndMessages(null);
+    }
+}

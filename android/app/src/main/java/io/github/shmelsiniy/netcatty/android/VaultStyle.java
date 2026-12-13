@@ -49,6 +49,20 @@ final class VaultStyle {
         return shape;
     }
 
+    /** Layered translucent gradients suggest glass without blurring readable content. */
+    static GradientDrawable glass(Context context, boolean prominent) {
+        boolean dark = isDark(context);
+        int top = dark ? (prominent ? 0xF2314054 : 0xE6293444)
+                : (prominent ? 0xF8FFFFFF : 0xEFFFFFFF);
+        int bottom = dark ? (prominent ? 0xF21B2637 : 0xEC1A2432)
+                : (prominent ? 0xF2E8F0F7 : 0xEDE4ECF3);
+        GradientDrawable shape = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, new int[] {top, bottom});
+        shape.setCornerRadius(dp(context, prominent ? 20 : 14));
+        shape.setStroke(dp(context, 1), dark ? 0x665E7795 : 0x99FFFFFF);
+        return shape;
+    }
+
     static Button button(Context context, String label, Runnable action, boolean primary) {
         Button button = new Button(context);
         button.setText(label);
@@ -66,7 +80,7 @@ final class VaultStyle {
                 new int[] {muted(context), foreground}));
         StateListDrawable fill = new StateListDrawable();
         fill.addState(disabled, background(context, backgroundColor(context), border(context), 8));
-        fill.addState(normal, background(context, primary ? accent(context) : control(context), primary ? 0 : border(context), 8));
+        fill.addState(normal, primary ? background(context, accent(context), 0, 14) : glass(context, false));
         int ripple = isDark(context) && !primary ? 0x22FFFFFF : 0x2211192D;
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(ripple), fill, null));
         button.setMinWidth(0);

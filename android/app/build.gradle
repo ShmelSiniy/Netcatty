@@ -1,5 +1,11 @@
 apply plugin: 'com.android.application'
 
+// Public client ID distributed in the desktop app. No OAuth client secret is needed.
+def githubClientId = System.getenv('VITE_SYNC_GITHUB_CLIENT_ID') ?: 'Ov23liuLdkw1H393rtT4'
+if (!(githubClientId ==~ /[A-Za-z0-9_.-]{10,100}/)) {
+    throw new IllegalArgumentException('VITE_SYNC_GITHUB_CLIENT_ID must be a GitHub OAuth client ID')
+}
+
 android {
     namespace 'io.github.shmelsiniy.netcatty.android'
     compileSdk 35
@@ -11,6 +17,11 @@ android {
         targetSdk 34
         versionCode 6
         versionName '0.6.0'
+        buildConfigField 'String', 'GITHUB_OAUTH_CLIENT_ID', '"' + githubClientId + '"'
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     signingConfigs {
@@ -30,7 +41,6 @@ android {
 }
 
 dependencies {
-    implementation 'com.google.android.gms:play-services-auth:22.0.0'
     implementation 'com.github.mwiede:jsch:2.28.9'
     implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
 }
