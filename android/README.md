@@ -60,14 +60,15 @@ certificate. No OAuth client secret is needed in the APK. The app requests
 
 1. Run Google Drive sync in Netcatty on the PC to create or update its encrypted
    `netcatty-vault.json` in Drive.
-2. Tap **Download from PC** and enter the desktop sync passphrase. Find
-   imported SSH profiles under **PC hosts** and static text under **PC snippets**.
+2. In **Settings**, tap **Download from PC** and enter the desktop sync
+   passphrase. Find imported SSH profiles in **Hosts** and static text in
+   **Snippets**.
    Supported font size, cursor, scrollback, and built-in theme settings apply on
    the next terminal connection. A later download replaces the imported copy
    and leaves locally saved Android hosts available. Android encrypts the
    imported copy with AndroidKeyStore and does not save the passphrase.
-3. To send Android hosts back, save them in **Saved hosts**, choose
-   **Send new hosts to PC**, then run sync on the PC again. Android only adds
+3. To send Android hosts back, save them in **Hosts**, choose
+   **Send new hosts to PC** in **Settings**, then run sync on the PC again. Android only adds
    missing endpoints to the existing encrypted vault. Before writing, it
    checks on a temporary app-private Drive file that conditional updates reject
    stale versions. If Drive cannot confirm that behavior, or a concurrent

@@ -5,7 +5,7 @@
         android:allowBackup="false"
         android:icon="@drawable/netcatty_icon"
         android:label="Netcatty"
-        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"

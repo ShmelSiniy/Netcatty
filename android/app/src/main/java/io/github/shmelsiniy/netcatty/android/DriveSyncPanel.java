@@ -2,7 +2,7 @@ package io.github.shmelsiniy.netcatty.android;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.graphics.Color;
+import android.graphics.Typeface;
 import android.text.InputType;
 import android.view.View;
 import android.widget.Button;
@@ -38,21 +38,26 @@ final class DriveSyncPanel implements AutoCloseable {
         this.listener = listener;
         view = new LinearLayout(activity);
         view.setOrientation(LinearLayout.VERTICAL);
-        TextView heading = text("Google Drive", 18);
-        heading.setPadding(0, dp(18), 0, dp(4));
+        view.setBackground(VaultStyle.background(activity, VaultStyle.SURFACE, VaultStyle.BORDER, 12));
+        view.setPadding(dp(16), dp(16), dp(16), dp(16));
+        TextView heading = text("Google Drive", 17);
+        heading.setTextColor(VaultStyle.TEXT);
+        heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        heading.setPadding(0, 0, 0, dp(4));
         view.addView(heading);
-        authorizationStatus = text("Connect to authorize access to Netcatty's application folder.", 14);
+        authorizationStatus = text("Connect to access Netcatty's folder in Google Drive.", 14);
         authorizationStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         view.addView(authorizationStatus);
-        connect = button("Connect Google Drive", () -> listener.onConnect());
-        view.addView(connect);
-        syncStatus = text("Sync is manual. Download hosts, snippets and terminal settings, or send new hosts to the PC.", 14);
+        connect = VaultStyle.button(activity, "Connect Google Drive", listener::onConnect, true);
+        addButton(connect);
+        syncStatus = text("Download hosts, snippets and terminal settings from your PC, or send new hosts.", 14);
+        syncStatus.setPadding(0, dp(14), 0, 0);
         syncStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         view.addView(syncStatus);
-        download = button("Download from PC", () -> requestPassphrase(false));
-        view.addView(download);
-        upload = button("Send new hosts to PC", () -> requestPassphrase(true));
-        view.addView(upload);
+        download = VaultStyle.button(activity, "Download from PC", () -> requestPassphrase(false), false);
+        addButton(download);
+        upload = VaultStyle.button(activity, "Send new hosts to PC", () -> requestPassphrase(true), false);
+        addButton(upload);
     }
 
     View getView() { return view; }
@@ -94,7 +99,8 @@ final class DriveSyncPanel implements AutoCloseable {
                 : "Download hosts, snippets and terminal settings from your PC. Enter your sync passphrase.", 14);
         content.addView(explanation);
         TextView label = text("Sync passphrase", 14);
-        label.setPadding(0, dp(12), 0, 0);
+        label.setPadding(0, dp(12), 0, dp(6));
+        label.setTextColor(VaultStyle.TEXT);
         content.addView(label);
         EditText field = new EditText(activity);
         passphraseField = field;
@@ -104,6 +110,7 @@ final class DriveSyncPanel implements AutoCloseable {
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         field.setSaveEnabled(false);
+        VaultStyle.styleField(field);
         content.addView(field);
         AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle(send ? "Send new hosts to PC" : "Download from PC")
@@ -122,26 +129,27 @@ final class DriveSyncPanel implements AutoCloseable {
             passphraseDialog = null;
         });
         dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(VaultStyle.MUTED);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(VaultStyle.TEXT);
     }
 
     private TextView text(String value, int size) {
         TextView result = new TextView(activity);
         result.setText(value);
         result.setTextSize(size);
-        result.setTextColor(Color.rgb(201, 209, 217));
+        result.setTextColor(VaultStyle.MUTED);
         return result;
     }
 
-    private Button button(String value, Runnable action) {
-        Button result = new Button(activity);
-        result.setText(value);
-        result.setMinHeight(dp(48));
-        result.setOnClickListener(v -> action.run());
-        return result;
+    private void addButton(Button button) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(8);
+        view.addView(button, params);
     }
 
     private int dp(int value) {
-        return Math.round(value * activity.getResources().getDisplayMetrics().density);
+        return VaultStyle.dp(activity, value);
     }
 
     @Override public void close() {

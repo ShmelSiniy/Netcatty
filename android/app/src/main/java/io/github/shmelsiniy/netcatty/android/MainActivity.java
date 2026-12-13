@@ -6,11 +6,15 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Color;
+import android.content.res.Configuration;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.text.TextUtils;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
@@ -22,6 +26,7 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import org.json.JSONArray;
@@ -35,20 +40,35 @@ import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
     private static final String TERMINAL_URL = "file:///android_asset/terminal/index.html";
-    private static final int BACKGROUND = Color.rgb(17, 22, 32);
-    private static final int SECONDARY = Color.rgb(177, 191, 210);
+    private static final int TERMINAL_BACKGROUND = 0xff0d1117;
     private static final int OUTPUT_BATCH_SIZE = 24 * 1024;
     private static final int OUTPUT_LIMIT = 1024 * 1024;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout root;
+    private enum Page { HOSTS, SNIPPETS, SETTINGS }
+    private Page page = Page.HOSTS;
+    private LinearLayout workspace;
+    private LinearLayout terminalTabs;
+    private Button terminalTab;
+    private LinearLayout hostList;
+    private LinearLayout pageBody;
     private ScrollView formView;
+    private TextView editorTitle;
+    private Button removeHost;
+    private int selectedLocalIndex = -1;
+    private boolean editing;
+    private boolean wideLayoutOnScreen;
+    private String filter = "";
     private LinearLayout terminalView;
     private WebView terminal;
     private TextView status;
@@ -75,34 +95,56 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(BACKGROUND);
-        getWindow().setNavigationBarColor(BACKGROUND);
+        getWindow().setStatusBarColor(VaultStyle.BACKGROUND);
+        getWindow().setNavigationBarColor(VaultStyle.BACKGROUND);
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         root = column();
-        root.setBackgroundColor(BACKGROUND);
-        root.setPadding(dp(12), dp(6), dp(12), dp(4));
+        root.setBackgroundColor(VaultStyle.BACKGROUND);
+        root.setPadding(dp(6), 0, dp(6), dp(6));
 
-        LinearLayout toolbar = row();
-        TextView title = label("Netcatty", 24);
-        title.setTextColor(Color.WHITE);
-        toolbar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        terminalTabs = row();
+        terminalTabs.setPadding(dp(4), 0, dp(4), 0);
+        terminalTabs.addView(button("Vaults", () -> switchTab(false)));
+        terminalTab = button("", () -> switchTab(true));
+        terminalTab.setMaxLines(1);
+        terminalTab.setEllipsize(TextUtils.TruncateAt.END);
+        terminalTab.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        terminalTab.setVisibility(View.GONE);
+        terminalTabs.addView(terminalTab, new LinearLayout.LayoutParams(0, -2, 1));
         stopButton = button("Disconnect", this::disconnect);
         stopButton.setVisibility(View.GONE);
-        toolbar.addView(stopButton);
-        root.addView(toolbar);
-        status = label("SSH connections", 14);
+        terminalTabs.addView(stopButton);
+        root.addView(terminalTabs);
+        status = label("", 12);
+        status.setPadding(dp(12), dp(4), dp(12), dp(4));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(status);
+        status.setVisibility(View.GONE);
+        status.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                status.setVisibility(value.length() == 0 ? View.GONE : View.VISIBLE);
+            }
+            @Override public void afterTextChanged(Editable value) {}
+        });
+        workspace = row();
+        root.addView(workspace, new LinearLayout.LayoutParams(-1, 0, 1));
         desktopStore = new SyncedDataStore(this);
         vaultMerge = new VaultMerge(this);
         Thread loadDesktop = new Thread(() -> {
             JSONObject stored = desktopStore.load();
             ui.post(() -> {
-                if (!destroyed && !hasNewDesktopData) desktopData = stored;
+                if (!destroyed && !hasNewDesktopData) {
+                    desktopData = stored;
+                    refreshVisibleData();
+                }
             });
         }, "load-desktop-settings");
         loadDesktop.start();
         buildForm();
         driveAuthorization = new DriveAuthorization(this, this::updateDriveStatus);
+        renderWorkspace();
         setContentView(root);
         root.setFocusableInTouchMode(true);
         root.requestFocus();
@@ -112,12 +154,19 @@ public final class MainActivity extends Activity {
         formView = new ScrollView(this);
         formView.setFillViewport(true);
         LinearLayout form = column();
-        form.setPadding(0, dp(12), 0, dp(12));
+        form.setPadding(dp(16), dp(14), dp(16), dp(16));
         formView.addView(form);
-        root.addView(formView, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout heading = row();
+        editorTitle = heading("New Host");
+        heading.addView(editorTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        heading.addView(button("Close", () -> {
+            hideKeyboard();
+            passwordField.setText("");
+            editing = false;
+            renderWorkspace();
+        }));
+        form.addView(heading);
 
-        form.addView(button("Saved hosts", this::showProfiles));
-        form.addView(button("PC hosts", this::showDesktopProfiles));
         hostField = field(form, "Hostname or IP address",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         portField = field(form, "Port", InputType.TYPE_CLASS_NUMBER);
@@ -134,12 +183,15 @@ public final class MainActivity extends Activity {
             return true;
         });
 
-        connectButton = button("Connect", this::startConnection);
-        form.addView(connectButton);
-        form.addView(button("Save host", this::saveProfile));
-        form.addView(label("Saved hosts contain the address, port and username.", 13));
-
-        form.addView(button("PC snippets", this::showDesktopSnippets));
+        LinearLayout actions = row();
+        actions.setPadding(0, dp(12), 0, 0);
+        connectButton = primaryButton("Connect", this::startConnection);
+        actions.addView(connectButton);
+        actions.addView(button("Save host", this::saveProfile));
+        form.addView(actions);
+        removeHost = button("Remove saved host", this::removeSelectedProfile);
+        removeHost.setVisibility(View.GONE);
+        form.addView(removeHost);
         drivePanel = new DriveSyncPanel(this, new DriveSyncPanel.Listener() {
             @Override public void onConnect() {
                 hideKeyboard();
@@ -150,7 +202,7 @@ public final class MainActivity extends Activity {
                 startDriveSync(passphrase, upload);
             }
         });
-        form.addView(drivePanel.getView());
+
     }
 
     private void updateDriveStatus(String message, boolean busy, boolean connected) {
@@ -237,7 +289,10 @@ public final class MainActivity extends Activity {
         desktopStore.save(imported);
         hasNewDesktopData = true;
         ui.post(() -> {
-            if (!destroyed) desktopData = imported;
+            if (!destroyed) {
+                desktopData = imported;
+                refreshVisibleData();
+            }
         });
         return "Downloaded " + hosts.length() + " SSH hosts and " + snippets.length()
                 + " snippets. Terminal settings updated.";
@@ -262,6 +317,7 @@ public final class MainActivity extends Activity {
         label.setLabelFor(field.getId());
         field.setSingleLine(true);
         field.setInputType(type);
+        VaultStyle.styleField(field);
         form.addView(field, new LinearLayout.LayoutParams(-1, -2));
         return field;
     }
@@ -315,103 +371,289 @@ public final class MainActivity extends Activity {
         JSONArray list = profiles();
         try {
             for (int i = 0; i < list.length(); i++) {
-                if (profile.matches(Profile.fromJson(list.getJSONObject(i)))) {
+                if (i != selectedLocalIndex && profile.matches(Profile.fromJson(list.getJSONObject(i)))) {
                     status.setText("Host already saved");
                     return;
                 }
             }
-            list.put(new JSONObject().put("host", profile.host).put("port", profile.port)
-                    .put("user", profile.user));
+            JSONObject entry = new JSONObject().put("host", profile.host)
+                    .put("port", profile.port).put("user", profile.user);
+            if (selectedLocalIndex >= 0) list.put(selectedLocalIndex, entry);
+            else list.put(entry);
             storeProfiles(list);
             status.setText("Host saved");
+            editing = false;
+            passwordField.setText("");
+            hideKeyboard();
+            renderWorkspace();
         } catch (JSONException ignored) {
             status.setText("Unable to save host");
         }
     }
 
-    private void showProfiles() {
-        JSONArray list = profiles();
-        if (list.length() == 0) {
-            new AlertDialog.Builder(this).setTitle("Saved hosts")
-                    .setMessage("Enter a hostname, port and username, then tap Save host.")
-                    .setPositiveButton("OK", null).show();
-            return;
+    private boolean wideWorkspace() {
+        return getResources().getConfiguration().screenWidthDp >= 720;
+    }
+
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (wideWorkspace() != wideLayoutOnScreen) renderWorkspace();
+    }
+
+    private void renderWorkspace() {
+        if (formView.getParent() instanceof LinearLayout) {
+            ((LinearLayout) formView.getParent()).removeView(formView);
         }
-        String[] names = new String[list.length()];
-        Profile[] entries = new Profile[list.length()];
-        try {
-            for (int i = 0; i < entries.length; i++) {
-                entries[i] = Profile.fromJson(list.getJSONObject(i));
-                names[i] = entries[i].title();
+        View drive = drivePanel.getView();
+        if (drive.getParent() instanceof LinearLayout) ((LinearLayout) drive.getParent()).removeView(drive);
+        workspace.removeAllViews();
+        hostList = null;
+        boolean wide = wideWorkspace();
+        wideLayoutOnScreen = wide;
+        workspace.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        workspace.setGravity(Gravity.TOP);
+        LinearLayout navigation = wide ? column() : row();
+        navigation.setPadding(dp(6), dp(6), dp(6), dp(6));
+        workspace.addView(navigation, new LinearLayout.LayoutParams(wide ? dp(160) : -1, wide ? -1 : -2));
+        if (wide) {
+            LinearLayout brand = row();
+            brand.setPadding(dp(7), dp(6), 0, dp(12));
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(R.drawable.netcatty_icon);
+            brand.addView(icon, new LinearLayout.LayoutParams(dp(30), dp(30)));
+            TextView wordmark = heading("Netcatty");
+            wordmark.setTypeface(Typeface.DEFAULT, Typeface.BOLD_ITALIC);
+            wordmark.setPadding(dp(7), 0, 0, 0);
+            brand.addView(wordmark);
+            navigation.addView(brand);
+        }
+        navigate(navigation, "Hosts", Page.HOSTS, R.drawable.vault_host, wide);
+        navigate(navigation, "Snippets", Page.SNIPPETS, R.drawable.vault_snippet, wide);
+        if (wide) navigation.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
+        navigate(navigation, "Settings", Page.SETTINGS, R.drawable.vault_settings, wide);
+
+        pageBody = column();
+        pageBody.setBackground(VaultStyle.background(this, VaultStyle.SURFACE, VaultStyle.BORDER, 10));
+        pageBody.setClipToOutline(true);
+        workspace.addView(pageBody, wide ? new LinearLayout.LayoutParams(0, -1, 1)
+                : new LinearLayout.LayoutParams(-1, 0, 1));
+        if (page == Page.SETTINGS) {
+            LinearLayout content = scrollContent(pageBody);
+            content.addView(heading("Settings"));
+            content.addView(drive);
+        } else if (page == Page.SNIPPETS) {
+            renderSnippets();
+        } else if (editing && !wide) {
+            pageBody.addView(formView, new LinearLayout.LayoutParams(-1, -1));
+        } else {
+            LinearLayout split = row();
+            split.setGravity(Gravity.TOP);
+            pageBody.addView(split, new LinearLayout.LayoutParams(-1, -1));
+            LinearLayout hosts = column();
+            split.addView(hosts, new LinearLayout.LayoutParams(0, -1, 1));
+            renderHosts(hosts);
+            if (editing) {
+                formView.setBackground(VaultStyle.background(this, VaultStyle.SURFACE, VaultStyle.BORDER, 8));
+                split.addView(formView, new LinearLayout.LayoutParams(dp(300), -1));
             }
-        } catch (JSONException ignored) {
-            status.setText("Unable to read saved hosts");
+        }
+        connectButton.setEnabled(connection == null);
+    }
+
+    private void navigate(LinearLayout navigation, String text, Page destination, int icon, boolean wide) {
+        Button item = button(text, () -> {
+            if (page == destination && !editing) return;
+            hideKeyboard();
+            status.setText("");
+            page = destination;
+            editing = false;
+            passwordField.setText("");
+            renderWorkspace();
+        });
+        item.setGravity(Gravity.CENTER_VERTICAL | (wide ? Gravity.START : Gravity.CENTER_HORIZONTAL));
+        if (wide) {
+            android.graphics.drawable.Drawable drawable = getDrawable(icon).mutate();
+            drawable.setTint(VaultStyle.TEXT);
+            drawable.setBounds(0, 0, dp(18), dp(18));
+            item.setCompoundDrawablesRelative(drawable, null, null, null);
+            item.setCompoundDrawablePadding(dp(8));
+        }
+        item.setBackground(VaultStyle.background(this, page == destination ? VaultStyle.SELECTED
+                : VaultStyle.BACKGROUND, 0, 6));
+        item.setSelected(page == destination);
+        LinearLayout.LayoutParams size = wide ? new LinearLayout.LayoutParams(-1, dp(48))
+                : new LinearLayout.LayoutParams(0, dp(48), 1);
+        size.setMargins(dp(2), dp(1), dp(2), dp(1));
+        navigation.addView(item, size);
+    }
+
+    private LinearLayout scrollContent(LinearLayout parent) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout content = column();
+        content.setPadding(dp(12), dp(10), dp(12), dp(12));
+        scroll.addView(content);
+        parent.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        return content;
+    }
+
+    private void renderHosts(LinearLayout hosts) {
+        LinearLayout tools = row();
+        tools.setPadding(dp(10), dp(7), dp(10), 0);
+        EditText search = new EditText(this);
+        search.setSingleLine(true);
+        search.setHint("Find a host");
+        search.setContentDescription("Find a host");
+        VaultStyle.styleField(search);
+        search.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.vault_search, 0, 0, 0);
+        search.setCompoundDrawablePadding(dp(7));
+        search.setText(filter);
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                filter = value.toString();
+                updateHostList();
+            }
+            @Override public void afterTextChanged(Editable value) {}
+        });
+        tools.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
+        tools.addView(primaryButton("+ New Host", () -> openEditor(null, "", -1)));
+        hosts.addView(tools);
+        LinearLayout context = row();
+        context.setPadding(dp(13), 0, dp(10), 0);
+        TextView breadcrumb = label("All hosts", 13);
+        breadcrumb.setTextColor(0xff087655);
+        context.addView(breadcrumb, new LinearLayout.LayoutParams(0, -2, 1));
+        context.addView(button("Quick Connect", () -> openEditor(null, "Quick Connect", -1)));
+        hosts.addView(context);
+        hostList = scrollContent(hosts);
+        updateHostList();
+    }
+
+    private void updateHostList() {
+        if (hostList == null) return;
+        hostList.removeAllViews();
+        String query = filter.trim().toLowerCase(Locale.ROOT);
+        Map<String, List<Runnable>> grouped = new LinkedHashMap<>();
+        JSONArray local = profiles();
+        for (int i = 0; i < local.length(); i++) {
+            try {
+                Profile profile = Profile.fromJson(local.getJSONObject(i));
+                int index = i;
+                addHostRow(grouped, "Hosts", profile.host, profile, query, index, false);
+            } catch (JSONException ignored) {}
+        }
+        JSONArray imported = desktopData.optJSONArray("profiles");
+        for (int i = 0; imported != null && i < imported.length(); i++) {
+            JSONObject item = imported.optJSONObject(i);
+            if (item == null) continue;
+            Profile profile = new Profile(item.optString("hostname"), item.optInt("port", 22), item.optString("username"));
+            String group = item.optString("group");
+            addHostRow(grouped, group.isEmpty() ? "PC hosts" : group,
+                    item.optString("label", profile.host), profile, query, -1, true);
+        }
+        if (grouped.isEmpty()) {
+            hostList.addView(label(query.isEmpty() ? "No hosts yet. Add a host or download your PC vault in Settings."
+                    : "No matching hosts.", 14));
+        }
+        for (Map.Entry<String, List<Runnable>> group : grouped.entrySet()) {
+            LinearLayout heading = row();
+            heading.setPadding(dp(2), dp(4), dp(6), dp(3));
+            heading.addView(label(group.getKey(), 13), new LinearLayout.LayoutParams(0, -2, 1));
+            heading.addView(label(Integer.toString(group.getValue().size()), 12));
+            hostList.addView(heading);
+            group.getValue().forEach(Runnable::run);
+        }
+    }
+
+    private void addHostRow(Map<String, List<Runnable>> groups, String group, String title,
+                            Profile profile, String query, int index, boolean imported) {
+        String searchable = title + " " + profile.title() + " " + group;
+        if (!searchable.toLowerCase(Locale.ROOT).contains(query)) return;
+        groups.computeIfAbsent(group, key -> new ArrayList<>()).add(() -> hostList.addView(
+                vaultRow(title, profile.title(), R.drawable.vault_host,
+                        imported ? 0xff008779 : 0xff2e65ab, () -> openEditor(profile, title, index))));
+    }
+
+    private View vaultRow(String title, String subtitle, int iconResource, int iconColor, Runnable action) {
+        LinearLayout item = row();
+        item.setPadding(dp(4), dp(4), dp(8), dp(4));
+        item.setMinimumHeight(dp(54));
+        item.setFocusable(true);
+        item.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x1711192d), null,
+                VaultStyle.background(this, VaultStyle.SURFACE, 0, 7)));
+        item.setOnClickListener(view -> action.run());
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(iconResource);
+        icon.setPadding(dp(9), dp(9), dp(9), dp(9));
+        icon.setBackground(VaultStyle.background(this, iconColor, 0, 9));
+        item.addView(icon, new LinearLayout.LayoutParams(dp(37), dp(37)));
+        LinearLayout text = column();
+        text.setPadding(dp(10), 0, 0, 0);
+        TextView name = label(title, 14);
+        name.setTextColor(VaultStyle.TEXT);
+        name.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        text.addView(name);
+        TextView detail = label(subtitle, 12);
+        detail.setTypeface(Typeface.MONOSPACE);
+        detail.setMaxLines(1);
+        detail.setEllipsize(TextUtils.TruncateAt.END);
+        text.addView(detail);
+        item.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
+        return item;
+    }
+
+    private void openEditor(Profile profile, String title, int index) {
+        selectedLocalIndex = index;
+        editing = true;
+        hostField.setText(profile == null ? "" : profile.host);
+        portField.setText(profile == null ? "22" : Integer.toString(profile.port));
+        userField.setText(profile == null ? "" : profile.user);
+        passwordField.setText("");
+        removeHost.setVisibility(index >= 0 ? View.VISIBLE : View.GONE);
+        editorTitle.setText(title.isEmpty() ? "New Host" : title);
+        hideKeyboard();
+        renderWorkspace();
+        root.requestFocus();
+    }
+
+    private void removeSelectedProfile() {
+        if (selectedLocalIndex < 0) return;
+        JSONArray local = profiles();
+        if (local.optJSONObject(selectedLocalIndex) == null) return;
+        local.remove(selectedLocalIndex);
+        storeProfiles(local);
+        editing = false;
+        selectedLocalIndex = -1;
+        passwordField.setText("");
+        status.setText("Host removed");
+        renderWorkspace();
+    }
+
+    private void refreshVisibleData() {
+        if (page == Page.HOSTS) updateHostList();
+        if (page == Page.SNIPPETS) renderWorkspace();
+    }
+
+    private void renderSnippets() {
+        LinearLayout content = scrollContent(pageBody);
+        content.addView(heading("Snippets"));
+        JSONArray snippets = desktopData.optJSONArray("snippets");
+        if (snippets == null || snippets.length() == 0) {
+            content.addView(label("Download from PC in Settings to see your saved snippets.", 14));
             return;
         }
-        new AlertDialog.Builder(this).setTitle("Saved hosts")
-                .setItems(names, (dialog, index) -> chooseProfile(entries[index], list, index))
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    private void chooseProfile(Profile profile, JSONArray list, int index) {
-        new AlertDialog.Builder(this).setTitle(profile.title())
-                .setPositiveButton("Use host", (dialog, which) -> applyProfile(profile))
-                .setNeutralButton("Remove", (dialog, which) -> {
-                    list.remove(index);
-                    storeProfiles(list);
-                    status.setText("Host removed");
-                })
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    private void applyProfile(Profile profile) {
-        hostField.setText(profile.host);
-        portField.setText(Integer.toString(profile.port));
-        userField.setText(profile.user);
-        passwordField.setText("");
-        if (profile.user.isEmpty()) userField.requestFocus();
-        else passwordField.requestFocus();
-    }
-
-    private void showDesktopProfiles() {
-        JSONArray hosts = desktopData.optJSONArray("profiles");
-        List<String> names = new ArrayList<>();
-        List<Profile> options = new ArrayList<>();
-        for (int i = 0; hosts != null && i < hosts.length(); i++) {
-            JSONObject host = hosts.optJSONObject(i);
-            if (host == null) continue;
-            Profile option = new Profile(host.optString("hostname"), host.optInt("port", 22),
-                    host.optString("username"));
-            String name = host.optString("label", option.host);
-            String group = host.optString("group");
-            names.add((group.isEmpty() ? "" : group + " / ") + name + "\n" + option.title());
-            options.add(option);
-        }
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("PC hosts")
-                .setNegativeButton("Close", null);
-        if (options.isEmpty()) dialog.setMessage("Use Download from PC to import your SSH hosts.");
-        else dialog.setItems(names.toArray(new String[0]), (window, index) -> applyProfile(options.get(index)));
-        dialog.show();
-    }
-
-    private void showDesktopSnippets() {
-        JSONArray snippets = desktopData.optJSONArray("snippets");
-        List<String> labels = new ArrayList<>();
-        List<String> commands = new ArrayList<>();
-        for (int i = 0; snippets != null && i < snippets.length(); i++) {
+        for (int i = 0; i < snippets.length(); i++) {
             JSONObject snippet = snippets.optJSONObject(i);
             if (snippet == null) continue;
-            labels.add(snippet.optString("label", "Snippet"));
-            commands.add(snippet.optString("command"));
+            String title = snippet.optString("label", "Snippet");
+            String command = snippet.optString("command");
+            content.addView(vaultRow(title, command, R.drawable.vault_snippet, 0xff596491,
+                    () -> new AlertDialog.Builder(this).setTitle(title).setMessage(command)
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Copy", (dialog, which) -> copySnippet(command)).show()));
         }
-        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("PC snippets")
-                .setNegativeButton("Close", null);
-        if (labels.isEmpty()) dialog.setMessage("Use Download from PC to import saved snippets.");
-        else dialog.setItems(labels.toArray(new String[0]), (window, index) ->
-                new AlertDialog.Builder(this).setTitle(labels.get(index)).setMessage(commands.get(index))
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Copy", (snippet, which) -> copySnippet(commands.get(index))).show());
-        dialog.show();
     }
 
     private void copySnippet(String command) {
@@ -433,20 +675,21 @@ public final class MainActivity extends Activity {
         connectButton.setEnabled(false);
         connection = new Connection(profile, password);
         stopButton.setText("Disconnect");
-        stopButton.setVisibility(View.VISIBLE);
+        terminalTab.setText(">_  " + profile.title());
+        terminalTab.setVisibility(View.VISIBLE);
         status.setText("Preparing terminal");
         showTerminal();
     }
 
     private void showTerminal() {
-        formView.setVisibility(View.GONE);
+        if (terminal != null) removeTerminal();
         LinearLayout content = column();
         terminalView = content;
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
 
         WebView web = new WebView(this);
         terminal = web;
-        web.setBackgroundColor(BACKGROUND);
+        web.setBackgroundColor(TERMINAL_BACKGROUND);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
@@ -468,6 +711,7 @@ public final class MainActivity extends Activity {
         });
         content.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
 
+        switchTab(true);
         web.loadUrl(TERMINAL_URL);
         ui.postDelayed(() -> {
             if (terminal == web && !terminalReady) {
@@ -475,6 +719,15 @@ public final class MainActivity extends Activity {
                 status.setText("Unable to start the terminal renderer");
             }
         }, 12_000);
+    }
+
+    private void switchTab(boolean showTerminal) {
+        if (showTerminal && terminalView == null) return;
+        hideKeyboard();
+        workspace.setVisibility(showTerminal ? View.GONE : View.VISIBLE);
+        if (terminalView != null) terminalView.setVisibility(showTerminal ? View.VISIBLE : View.GONE);
+        stopButton.setVisibility(showTerminal ? View.VISIBLE : View.GONE);
+        terminalTab.setSelected(showTerminal);
     }
 
     private void sendInput(String value) {
@@ -498,7 +751,8 @@ public final class MainActivity extends Activity {
         hideKeyboard();
         removeTerminal();
         stopButton.setVisibility(View.GONE);
-        formView.setVisibility(View.VISIBLE);
+        terminalTab.setVisibility(View.GONE);
+        workspace.setVisibility(View.VISIBLE);
         connectButton.setEnabled(true);
         root.requestFocus();
         status.setText("Disconnected");
@@ -520,8 +774,14 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (connection != null || terminal != null) disconnect();
-        else super.onBackPressed();
+        if (terminalView != null && terminalView.getVisibility() == View.VISIBLE) switchTab(false);
+        else if (editing || page != Page.HOSTS) {
+            hideKeyboard();
+            passwordField.setText("");
+            editing = false;
+            page = Page.HOSTS;
+            renderWorkspace();
+        } else super.onBackPressed();
     }
 
     @Override protected void onDestroy() {
@@ -550,16 +810,23 @@ public final class MainActivity extends Activity {
         TextView label = new TextView(this);
         label.setText(name);
         label.setTextSize(size);
-        label.setTextColor(SECONDARY);
+        label.setTextColor(VaultStyle.MUTED);
         return label;
     }
 
+    private TextView heading(String text) {
+        TextView result = label(text, 18);
+        result.setTextColor(VaultStyle.TEXT);
+        result.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return result;
+    }
+
     private Button button(String text, Runnable action) {
-        Button button = new Button(this);
-        button.setText(text);
-        button.setAllCaps(false);
-        button.setOnClickListener(view -> action.run());
-        return button;
+        return VaultStyle.button(this, text, action, false);
+    }
+
+    private Button primaryButton(String text, Runnable action) {
+        return VaultStyle.button(this, text, action, true);
     }
 
     private int dp(int count) {
@@ -712,6 +979,7 @@ public final class MainActivity extends Activity {
                 if (dismissTrust != null) dismissTrust.run();
                 if (shellConnected) status.setText("SSH session ended");
                 stopButton.setText("Close");
+                connectButton.setEnabled(true);
             });
         }
     }
