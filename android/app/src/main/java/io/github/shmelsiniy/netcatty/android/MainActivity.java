@@ -20,6 +20,8 @@ import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
@@ -873,7 +875,22 @@ public final class MainActivity extends Activity {
         content.addView(title);
         terminalView.addView(content, new LinearLayout.LayoutParams(0, -1, 1));
 
-        WebView web = new WebView(this);
+        WebView web = new WebView(this) {
+            @Override
+            public InputConnection onCreateInputConnection(EditorInfo attrs) {
+                InputConnection connection = super.onCreateInputConnection(attrs);
+                if (connection != null && (attrs.inputType & InputType.TYPE_MASK_CLASS)
+                        == InputType.TYPE_CLASS_TEXT) {
+                    // Some IMEs keep composing and replacing shell tokens even
+                    // with the textarea's autocorrect attribute turned off.
+                    attrs.inputType &= ~(InputType.TYPE_MASK_VARIATION | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+                            | InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE);
+                    attrs.inputType |= InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                            | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+                }
+                return connection;
+            }
+        };
         item.web = web;
         web.setBackgroundColor(TERMINAL_BACKGROUND);
         web.setOnLongClickListener(view -> {
