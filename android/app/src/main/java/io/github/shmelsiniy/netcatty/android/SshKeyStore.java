@@ -73,7 +73,7 @@ final class SshKeyStore {
                 if (count < 0) break;
                 length += count;
             }
-            if (length == 0 || length > LIMIT || buffer[0] != '-') throw new IOException();
+            if (length == 0 || length > LIMIT) throw new IOException();
             privateKey = Arrays.copyOf(buffer, length);
             String type = inspect(privateKey);
             String id = UUID.randomUUID().toString();

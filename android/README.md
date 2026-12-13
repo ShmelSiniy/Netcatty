@@ -12,8 +12,12 @@ On first connection, compare the SHA-256 fingerprint with the one supplied by
 your server administrator before approving it. The app refuses a subsequent
 connection if that endpoint presents a different host key.
 
-Google Drive sync shares the desktop Netcatty vault. It imports direct SSH
-profiles, plain-text snippets, and supported terminal settings. The Android app
+GitHub Gist, WebDAV and S3 can import the encrypted desktop Netcatty vault.
+WebDAV requires HTTPS and Basic authentication. S3 requires HTTPS, path-style
+access, a region, bucket and access keys. Imports are read-only and credentials
+are not persisted. Sync the PC first, then download on Android using the same
+sync passphrase. Google Drive is hidden in this branch.
+These imports include direct SSH profiles, plain-text snippets, and supported terminal settings. The Android app
 does not sync running terminals, execute desktop scripts, download saved
 passwords or private keys, or provide desktop features such as SFTP and plugins.
 
@@ -66,47 +70,27 @@ Keep this key if you need to install an update over a previous build or keep
 an existing Android OAuth registration. A different signing key requires a
 matching OAuth registration and cannot install over the existing package.
 
-## Configure Google Drive authorization
+## Import a GitHub Gist vault
 
-1. Use the **same Google Cloud project as the desktop OAuth client**. Enable
-   the Google Drive API and configure the OAuth consent screen in
-   [Google Cloud](https://console.cloud.google.com/auth/overview). A different
-   project cannot see the desktop app's private Drive folder.
-2. Create an OAuth client of type **Android** for
-   `io.github.shmelsiniy.netcatty.android`, using the SHA-1 of the APK's signing
-   certificate printed by the build. If the Google Cloud app is in testing
-   mode, add your Google account to its test users.
-3. On a device with Google Play services, tap **Settings → Connect Google
-   Drive** and grant access. To select the same account that you use on the PC
-   explicitly, tap **Choose Google account**.
-4. If authorization ends immediately after account selection, open
-   **Settings → Google Drive setup**. Share the installed package name and
-   signing certificate SHA-1 shown there with the owner of the desktop OAuth
-   project so they can verify the Android client and consent settings.
+1. Sync GitHub Gist in Netcatty on the PC to create or update the encrypted
+   `netcatty-vault.json` in your unlisted Gist.
+2. On Android, open **Settings → GitHub Gist → Connect GitHub**. Copy the
+   activation code, open GitHub, sign in with the same account, and approve
+   access. Return to Netcatty.
+3. Tap **Download from GitHub** and enter the PC sync passphrase. The download
+   updates the imported hosts, snippets and terminal settings on Android.
 
-Google Play services handles authorization using the Android package and
-certificate. No OAuth client secret is needed in the APK. The app requests
-`drive.appdata` and keeps the token in memory only while authorizing or syncing.
+GitHub Gist supports downloads to Android. The GitHub token stays in memory
+for the current app session. If browser authorization is unavailable, choose
+**Use GitHub access token** and enter a classic personal access token with the
+`gist` scope. Builds use the desktop app's public OAuth client ID by default.
+To use another GitHub OAuth app, enable its Device Flow and set
+`VITE_SYNC_GITHUB_CLIENT_ID` before building.
 
-## Sync with the desktop app
+## Import from WebDAV or S3
 
-1. Run Google Drive sync in Netcatty on the PC to create or update its encrypted
-   `netcatty-vault.json` in Drive.
-2. In **Settings**, tap **Download from PC** and enter the desktop sync
-   passphrase. Find imported SSH profiles in **Hosts** and static text in
-   **Snippets**.
-   Supported font size, cursor, scrollback, and built-in theme settings apply on
-   the next terminal connection. A later download replaces the imported copy
-   and leaves locally saved Android hosts available. Android encrypts the
-   imported copy with AndroidKeyStore and does not save the passphrase.
-3. To send Android hosts back, save them in **Hosts**, choose
-   **Send new hosts to PC** in **Settings**, then run sync on the PC again. Android only adds
-   missing endpoints to the existing encrypted vault. Before writing, it
-   checks on a temporary app-private Drive file that conditional updates reject
-   stale versions. If Drive cannot confirm that behavior, or a concurrent
-   change invalidates the version, Android stops the upload without overwriting
-   the PC's data.
-
-Sync is manual. Android does not upload snippet or terminal setting edits.
-Rebuild and compatibility checks for the shared vault code are described in
-[sync-source](sync-source/README.md).
+Sync the desktop vault to the provider first. In Android Settings, enter the
+same endpoint and account settings, then download with the desktop sync
+passphrase. S3 currently uses path-style requests; WebDAV uses Basic
+authentication. The imported copy replaces previously imported desktop data,
+while locally saved Android hosts remain available.

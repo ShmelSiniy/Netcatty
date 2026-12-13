@@ -4,3 +4,17 @@
 
 /.gradle/
 /app/build/
+
+# Local private keys and credentials must never be added by accident.
+*.ppk
+*.pem
+*.key
+*.keystore
+*.jks
+*.p12
+*.pfx
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+authorized_keys

@@ -32,7 +32,58 @@
   const fit = new FitAddon.FitAddon();
   terminal.loadAddon(fit);
   terminal.open(document.getElementById('terminal'));
-  terminal.onData(data => NetcattyTerminal.input(data));
+  const suggestions = document.getElementById('suggestions');
+  let typed = '';
+  let tracking = true;
+  function showSuggestions() {
+    suggestions.replaceChildren();
+    if (tracking && typed.length >= 2 && typed.length <= 256) {
+      let snippets = [];
+      try { snippets = JSON.parse(NetcattyTerminal.snippets()); } catch (_) { /* no saved snippets */ }
+      if (!Array.isArray(snippets)) snippets = [];
+      snippets.filter(item => item && typeof item.command === 'string'
+          && item.command.length > typed.length && item.command.length <= 4096
+          && !/[\\x00-\\x1f\\x7f]/.test(item.command) && item.command.startsWith(typed))
+        .slice(0, 3).forEach(item => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = (typeof item.label === 'string' ? item.label : 'Snippet') + ': ' + item.command;
+          button.addEventListener('click', () => {
+            if (!tracking || !item.command.startsWith(typed)) return;
+            const remainder = item.command.slice(typed.length);
+            NetcattyTerminal.input(remainder);
+            typed = item.command;
+            showSuggestions();
+            terminal.focus();
+          });
+          suggestions.appendChild(button);
+        });
+    }
+    const hidden = suggestions.childElementCount === 0;
+    if (suggestions.hidden !== hidden) {
+      suggestions.hidden = hidden;
+      refit();
+    }
+  }
+  function sendInput(data) {
+    NetcattyTerminal.input(data);
+    for (const char of data) {
+      if (char === '\\r' || char === '\\n' || char === '\\x03') {
+        typed = '';
+        tracking = true;
+      } else if (char === '\\x7f' || char === '\\b') {
+        if (tracking) typed = Array.from(typed).slice(0, -1).join('');
+      } else if (char < ' ' || char === '\\x7f') {
+        typed = '';
+        tracking = false;
+      } else if (tracking) {
+        typed += char;
+        if (typed.length > 256) { typed = ''; tracking = false; }
+      }
+    }
+    showSuggestions();
+  }
+  terminal.onData(sendInput);
   terminal.onResize(size => NetcattyTerminal.resize(size.cols, size.rows));
   window.netcattyWrite = base64 => {
     const binary = atob(base64);
@@ -40,7 +91,7 @@
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     terminal.write(bytes);
   };
-  window.netcattyKey = key => { NetcattyTerminal.input(key); terminal.focus(); };
+  window.netcattyKey = key => { sendInput(key); terminal.focus(); };
   document.querySelectorAll('[data-key]').forEach(button => {
     button.addEventListener('click', () => window.netcattyKey(JSON.parse('"' + button.dataset.key + '"')));
   });
@@ -50,6 +101,32 @@
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => { if (terminal.element.clientWidth && terminal.element.clientHeight) fit.fit(); });
   }
+  const terminalArea = document.getElementById('terminal');
+  let pinch = null;
+  function distance(touches) {
+    return Math.hypot(touches[0].clientX - touches[1].clientX,
+      touches[0].clientY - touches[1].clientY);
+  }
+  terminalArea.addEventListener('touchstart', event => {
+    if (event.touches.length === 2) {
+      pinch = { distance: distance(event.touches), fontSize: terminal.options.fontSize };
+      event.preventDefault();
+    }
+  }, { passive: false });
+  terminalArea.addEventListener('touchmove', event => {
+    if (!pinch || event.touches.length !== 2 || !pinch.distance) return;
+    event.preventDefault();
+    const fontSize = Math.max(8, Math.min(32,
+      Math.round(pinch.fontSize * distance(event.touches) / pinch.distance)));
+    if (fontSize !== terminal.options.fontSize) {
+      terminal.options.fontSize = fontSize;
+      refit();
+    }
+  }, { passive: false });
+  terminalArea.addEventListener('touchend', event => {
+    if (event.touches.length < 2) pinch = null;
+  });
+  terminalArea.addEventListener('touchcancel', () => { pinch = null; });
   window.addEventListener('resize', refit);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', refit);
   if (window.ResizeObserver) new ResizeObserver(refit).observe(document.getElementById('terminal'));

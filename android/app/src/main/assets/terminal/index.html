@@ -9,15 +9,30 @@
 </head>
 <body>
   <main id="terminal" aria-label="Terminal"></main>
+  <div id="suggestions" class="suggestions" aria-label="Snippet suggestions" hidden></div>
   <nav class="keys" aria-label="Terminal shortcut keys">
     <button type="button" data-key="\u001b" aria-label="Escape">Esc</button>
     <button type="button" data-key="\u0009" aria-label="Tab">Tab</button>
-    <button type="button" data-key="\u0003" aria-label="Control C">Ctrl C</button>
+    <button type="button" data-key="\u0003" aria-label="Control C: interrupt">Ctrl C</button>
     <button type="button" data-key="\u001b[A" aria-label="Up arrow" class="arrow">↑</button>
     <button type="button" data-key="\u001b[B" aria-label="Down arrow" class="arrow">↓</button>
     <button type="button" data-key="\u001b[D" aria-label="Left arrow" class="arrow">←</button>
     <button type="button" data-key="\u001b[C" aria-label="Right arrow" class="arrow">→</button>
     <button type="button" id="keyboard" class="keyboard" aria-label="Show keyboard">⌨</button>
+    <button type="button" data-key="\u0004" aria-label="Control D: end input or exit">Ctrl D</button>
+    <button type="button" data-key="\u001a" aria-label="Control Z: suspend">Ctrl Z</button>
+    <button type="button" data-key="\u000c" aria-label="Control L: clear screen">Ctrl L</button>
+    <button type="button" data-key="\u0001" aria-label="Control A: beginning of line">Ctrl A</button>
+    <button type="button" data-key="\u0005" aria-label="Control E: end of line">Ctrl E</button>
+    <button type="button" data-key="\u0015" aria-label="Control U: delete to beginning of line">Ctrl U</button>
+    <button type="button" data-key="\u000b" aria-label="Control K: delete to end of line">Ctrl K</button>
+    <button type="button" data-key="\u0017" aria-label="Control W: delete previous word">Ctrl W</button>
+    <button type="button" data-key="\u0012" aria-label="Control R: search command history">Ctrl R</button>
+    <button type="button" data-key="\u001b[H" aria-label="Home: beginning of line">Home</button>
+    <button type="button" data-key="\u001b[F" aria-label="End: end of line">End</button>
+    <button type="button" data-key="\u001b[5~" aria-label="Page Up">PgUp</button>
+    <button type="button" data-key="\u001b[6~" aria-label="Page Down">PgDn</button>
+    <button type="button" data-key="\u001b[3~" aria-label="Delete">Del</button>
   </nav>
   <script src="vendor/xterm.js"></script>
   <script src="vendor/addon-fit.js"></script>
