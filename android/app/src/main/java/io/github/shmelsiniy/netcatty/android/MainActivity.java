@@ -186,6 +186,14 @@ public final class MainActivity extends Activity {
                 (body, passphrase) -> saveDesktopSnapshot(DesktopVault.decrypt(body, passphrase)));
         s3Panel = new ObjectSyncPanel(this, true,
                 (body, passphrase) -> saveDesktopSnapshot(DesktopVault.decrypt(body, passphrase)));
+        Object retained = getLastNonConfigurationInstance();
+        if (retained instanceof RetainedSync) {
+            RetainedSync sync = (RetainedSync) retained;
+            githubPanel.restoreToken(sync.githubToken);
+            sync.githubToken = null;
+            webdavPanel.restoreValues(sync.webdav);
+            s3Panel.restoreValues(sync.s3);
+        }
         renderWorkspace();
         updateSessionViews();
         setContentView(root);
@@ -376,6 +384,20 @@ public final class MainActivity extends Activity {
         updateSessionViews();
     }
 
+    private static final class RetainedSync {
+        String githubToken;
+        String[] webdav;
+        String[] s3;
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() {
+        RetainedSync retained = new RetainedSync();
+        retained.githubToken = githubPanel.retainToken();
+        retained.webdav = webdavPanel.retainValues();
+        retained.s3 = s3Panel.retainValues();
+        return retained;
+    }
+
     private void chooseTheme() {
         boolean dark = VaultStyle.isDark(this);
         new AlertDialog.Builder(this).setTitle("Theme")
@@ -388,7 +410,7 @@ public final class MainActivity extends Activity {
     }
 
     private void changeTheme(boolean dark) {
-        if (githubPanel.isBusy()) {
+        if (githubPanel.isBusy() || webdavPanel.isBusy() || s3Panel.isBusy()) {
             new AlertDialog.Builder(this).setMessage("Wait for sync to finish before changing the theme.")
                     .setPositiveButton("OK", null)
                     .show();

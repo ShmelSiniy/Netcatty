@@ -87,6 +87,14 @@ final class GitHubSyncPanel implements AutoCloseable {
 
     boolean isBusy() { return running != null; }
 
+    String retainToken() { return token; }
+
+    void restoreToken(String value) {
+        token = value;
+        if (token != null) status.setText("GitHub connected for this app session.");
+        updateButtons();
+    }
+
     void setBlocked(boolean blocked) {
         this.blocked = blocked;
         updateButtons();

@@ -72,6 +72,29 @@ final class ObjectSyncPanel implements AutoCloseable {
 
     View getView() { return view; }
 
+    boolean isBusy() { return !download.isEnabled(); }
+
+    String[] retainValues() {
+        return new String[] {endpoint.getText().toString(), username.getText().toString(),
+                secret.getText().toString(), s3 ? region.getText().toString() : "",
+                s3 ? bucket.getText().toString() : "", s3 ? prefix.getText().toString() : "",
+                passphrase.getText().toString()};
+    }
+
+    void restoreValues(String[] values) {
+        if (values == null || values.length != 7) return;
+        endpoint.setText(values[0]);
+        username.setText(values[1]);
+        secret.setText(values[2]);
+        if (s3) {
+            region.setText(values[3]);
+            bucket.setText(values[4]);
+            prefix.setText(values[5]);
+        }
+        passphrase.setText(values[6]);
+        Arrays.fill(values, null);
+    }
+
     private void download() {
         String address = endpoint.getText().toString().trim();
         String user = username.getText().toString();
