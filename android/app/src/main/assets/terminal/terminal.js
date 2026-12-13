@@ -84,8 +84,8 @@
       refit();
     }
   }
-  function sendInput(data) {
-    if (modifiers.ctrl && !data.startsWith('\x1b')) {
+  function sendInput(data, applyModifiers = true) {
+    if (applyModifiers && modifiers.ctrl && !data.startsWith('\x1b')) {
       data = Array.from(data, char => {
         if (char.length !== 1) return char;
         const code = char.toUpperCase().charCodeAt(0);
@@ -95,7 +95,7 @@
         return char;
       }).join('');
     }
-    if (modifiers.alt) data = '\x1b' + data;
+    if (applyModifiers && modifiers.alt) data = '\x1b' + data;
     NetcattyTerminal.input(data);
     for (const char of data) {
       if (char === '\\r' || char === '\\n' || char === '\\x03') {
@@ -114,44 +114,46 @@
     showSuggestions();
 
   }
-  // Android keyboards may keep a word in composition for several keystrokes.
-  // Send newly composed characters immediately while modifiers are latched.
+  // Composition can already be in progress when the toolbar modifier is enabled.
   let composed = '';
-  let modifierComposition = false;
-  let suppressCommit = '';
+  let handledComposition = false;
+  let suppressCommit = null;
   const input = terminal.textarea;
   input.addEventListener('compositionstart', () => {
     composed = '';
-    modifierComposition = modifiers.ctrl || modifiers.alt;
+    handledComposition = false;
+    suppressCommit = null;
   }, true);
-  input.addEventListener('compositionupdate', event => {
-    if (!modifierComposition) return;
-    const value = event.data || '';
-    if (value.startsWith(composed)) {
+  function updateComposition(value) {
+    if ((handledComposition || modifiers.ctrl || modifiers.alt) && value.startsWith(composed)) {
       const added = value.slice(composed.length);
-      if (added) sendInput(added);
+      if (added) {
+        if (!handledComposition && composed) sendInput(composed, false);
+        handledComposition = true;
+        sendInput(added);
+      }
     }
     composed = value;
-  }, true);
+  }
+  input.addEventListener('compositionupdate', event => updateComposition(event.data || ''), true);
   input.addEventListener('compositionend', event => {
-    if (!modifierComposition) return;
-    const value = event.data || composed;
-    if (value.startsWith(composed) && value.length > composed.length) {
-      sendInput(value.slice(composed.length));
+    updateComposition(event.data || '');
+    if (handledComposition && composed) {
+      const value = composed;
+      suppressCommit = value;
+      // xterm emits the commit in a deferred composition callback.
+      setTimeout(() => { if (suppressCommit === value) suppressCommit = null; }, 250);
     }
-    suppressCommit = value;
-    setTimeout(() => { if (suppressCommit === value) suppressCommit = ''; }, 250);
-    modifierComposition = false;
+    handledComposition = false;
     composed = '';
   }, true);
   terminal.onData(data => {
-    if (modifierComposition) return;
-    if (suppressCommit && data === suppressCommit) {
-      suppressCommit = '';
-      return;
+    if (handledComposition) return;
+    if (suppressCommit !== null && data.startsWith(suppressCommit)) {
+      data = data.slice(suppressCommit.length);
     }
-    suppressCommit = '';
-    sendInput(data);
+    suppressCommit = null;
+    if (data) sendInput(data);
   });
   terminal.onResize(size => NetcattyTerminal.resize(size.cols, size.rows));
   // Decorations operate on rendered cells and never modify the SSH byte stream.
@@ -212,7 +214,14 @@
     terminal.write(bytes, scheduleAddressRefresh);
   };
   window.netcattyPaste = text => { terminal.paste(text); terminal.focus(); };
-  window.netcattyKey = key => { sendInput(key); terminal.focus(); };
+  window.netcattyKey = key => {
+    if (composed && !handledComposition) {
+      sendInput(composed, false);
+      handledComposition = true;
+    }
+    sendInput(key, false);
+    terminal.focus();
+  };
   document.querySelectorAll('[data-key]').forEach(button => {
     button.addEventListener('click', () => window.netcattyKey(JSON.parse('"' + button.dataset.key + '"')));
   });
