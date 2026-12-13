@@ -62,6 +62,7 @@ public final class MainActivity extends Activity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout root;
+    private AppUpdater updater;
     private enum Page { HOSTS, KEYCHAIN, SNIPPETS, WORKSPACES, CATTY, AI_SETTINGS, SETTINGS }
     private Page page = Page.HOSTS;
     private LinearLayout workspace;
@@ -203,6 +204,8 @@ public final class MainActivity extends Activity {
         setContentView(root);
         root.setFocusableInTouchMode(true);
         root.requestFocus();
+        updater = new AppUpdater(this);
+        if (state == null) updater.check(false);
     }
 
     private void buildForm() {
@@ -402,6 +405,22 @@ public final class MainActivity extends Activity {
         return retained;
     }
 
+    private void showAbout() {
+        new AlertDialog.Builder(this)
+                .setTitle("About Netcatty")
+                .setMessage("Netcatty for Android\nVersion " + BuildConfig.VERSION_NAME
+                        + "\n\nGitHub\nhttps://github.com/ShmelSiniy/Netcatty")
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Open GitHub", (dialog, which) -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW,
+                                android.net.Uri.parse("https://github.com/ShmelSiniy/Netcatty")));
+                    } catch (android.content.ActivityNotFoundException failure) {
+                        status.setText("No browser available.");
+                    }
+                }).show();
+    }
+
     private void chooseTheme() {
         boolean dark = VaultStyle.isDark(this);
         new AlertDialog.Builder(this).setTitle("Theme")
@@ -434,6 +453,11 @@ public final class MainActivity extends Activity {
     private void applyTheme(boolean dark) {
         getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE).edit().putBoolean(DARK_THEME, dark).apply();
         recreate();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (updater != null) updater.onResume();
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
@@ -510,6 +534,8 @@ public final class MainActivity extends Activity {
             appearance.setPadding(0, dp(8), 0, dp(8));
             content.addView(appearance);
             content.addView(button(VaultStyle.isDark(this) ? "Theme · Dark" : "Theme · Light", this::chooseTheme));
+            content.addView(button("Check for updates", () -> updater.check(true)));
+            content.addView(button("About", this::showAbout));
             content.addView(button("AI providers", () -> {
                 page = Page.AI_SETTINGS;
                 renderWorkspace();
@@ -1085,6 +1111,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
+        if (updater != null) updater.close();
         githubPanel.close();
         webdavPanel.close();
         s3Panel.close();
