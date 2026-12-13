@@ -2,6 +2,7 @@ package io.github.shmelsiniy.netcatty.android;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -10,7 +11,7 @@ import android.graphics.drawable.StateListDrawable;
 import android.widget.Button;
 import android.widget.EditText;
 
-/** Shared light desktop palette and native controls for the Android vault. */
+/** Configuration-aware desktop palette and native controls. */
 final class VaultStyle {
     static final int BACKGROUND = 0xFFE7EAEE;
     static final int SURFACE = 0xFFF5F7F9;
@@ -21,6 +22,20 @@ final class VaultStyle {
     static final int ACCENT = 0xFF0FB77F;
 
     private VaultStyle() {}
+
+    static boolean isDark(Context context) {
+        return (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    static int backgroundColor(Context context) { return isDark(context) ? 0xFF121925 : BACKGROUND; }
+    static int surface(Context context) { return isDark(context) ? 0xFF181E25 : SURFACE; }
+    static int selected(Context context) { return isDark(context) ? 0xFF252F3B : SELECTED; }
+    static int border(Context context) { return isDark(context) ? 0xFF242D38 : BORDER; }
+    static int text(Context context) { return isDark(context) ? 0xFFEDF2F7 : TEXT; }
+    static int muted(Context context) { return isDark(context) ? 0xFFAAB0BA : MUTED; }
+    static int accent(Context context) { return isDark(context) ? 0xFF38BDF8 : ACCENT; }
+    static int control(Context context) { return isDark(context) ? 0xFF202833 : Color.WHITE; }
 
     static int dp(Context context, int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
@@ -46,11 +61,14 @@ final class VaultStyle {
         button.setBackgroundTintList(null);
         int[] disabled = {-android.R.attr.state_enabled};
         int[] normal = {};
-        button.setTextColor(new ColorStateList(new int[][] {disabled, normal}, new int[] {MUTED, TEXT}));
+        int foreground = primary && isDark(context) ? 0xFF101A24 : text(context);
+        button.setTextColor(new ColorStateList(new int[][] {disabled, normal},
+                new int[] {muted(context), foreground}));
         StateListDrawable fill = new StateListDrawable();
-        fill.addState(disabled, background(context, BACKGROUND, BORDER, 8));
-        fill.addState(normal, background(context, primary ? ACCENT : Color.WHITE, primary ? 0 : BORDER, 8));
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2211192D), fill, null));
+        fill.addState(disabled, background(context, backgroundColor(context), border(context), 8));
+        fill.addState(normal, background(context, primary ? accent(context) : control(context), primary ? 0 : border(context), 8));
+        int ripple = isDark(context) && !primary ? 0x22FFFFFF : 0x2211192D;
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(ripple), fill, null));
         button.setMinWidth(0);
         button.setMinimumWidth(0);
         button.setMinHeight(dp(context, 48));
@@ -63,13 +81,13 @@ final class VaultStyle {
         Context context = field.getContext();
         field.setBackgroundTintList(null);
         StateListDrawable fill = new StateListDrawable();
-        fill.addState(new int[] {android.R.attr.state_focused}, background(context, Color.WHITE, ACCENT, 8));
-        fill.addState(new int[0], background(context, Color.WHITE, BORDER, 8));
+        fill.addState(new int[] {android.R.attr.state_focused}, background(context, control(context), accent(context), 8));
+        fill.addState(new int[0], background(context, control(context), border(context), 8));
         field.setBackground(fill);
         field.setTextSize(15);
-        field.setTextColor(TEXT);
-        field.setHintTextColor(MUTED);
-        field.setHighlightColor(0x450FB77F);
+        field.setTextColor(text(context));
+        field.setHintTextColor(muted(context));
+        field.setHighlightColor((accent(context) & 0x00FFFFFF) | 0x45000000);
         field.setMinHeight(dp(context, 48));
         field.setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 8));
     }

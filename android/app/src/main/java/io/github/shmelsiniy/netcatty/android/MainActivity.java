@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.os.Bundle;
@@ -49,6 +50,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
+    private static final String APPEARANCE_PREFS = "appearance";
+    private static final String DARK_THEME = "dark";
+    private static final String SHOW_SETTINGS = "showSettings";
     private static final String TERMINAL_URL = "file:///android_asset/terminal/index.html";
     private static final int TERMINAL_BACKGROUND = 0xff0d1117;
     private static final int OUTPUT_BATCH_SIZE = 24 * 1024;
@@ -95,14 +99,23 @@ public final class MainActivity extends Activity {
     private volatile boolean hasNewDesktopData;
     private volatile boolean destroyed;
     private boolean syncing;
+    private boolean driveBusy;
+
+    @Override protected void attachBaseContext(Context base) {
+        boolean dark = base.getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE)
+                .getBoolean(DARK_THEME, false);
+        Configuration override = new Configuration();
+        int uiMode = base.getResources().getConfiguration().uiMode;
+        override.uiMode = (uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+                | (dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
+        super.attachBaseContext(base.createConfigurationContext(override));
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(VaultStyle.BACKGROUND);
-        getWindow().setNavigationBarColor(VaultStyle.BACKGROUND);
-        getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        if (state != null && state.getBoolean(SHOW_SETTINGS)) page = Page.SETTINGS;
         root = column();
-        root.setBackgroundColor(VaultStyle.BACKGROUND);
+        root.setBackgroundColor(VaultStyle.backgroundColor(this));
         root.setPadding(dp(6), 0, dp(6), dp(6));
 
         terminalTabs = row();
@@ -217,9 +230,9 @@ public final class MainActivity extends Activity {
         removeHost.setVisibility(View.GONE);
         form.addView(removeHost);
         drivePanel = new DriveSyncPanel(this, new DriveSyncPanel.Listener() {
-            @Override public void onConnect() {
+            @Override public void onConnect(boolean chooseAccount) {
                 hideKeyboard();
-                driveAuthorization.connect();
+                driveAuthorization.connect(chooseAccount);
             }
 
             @Override public void onSync(char[] passphrase, boolean upload) {
@@ -230,6 +243,7 @@ public final class MainActivity extends Activity {
     }
 
     private void updateDriveStatus(String message, boolean busy, boolean connected) {
+        driveBusy = busy;
         if (syncing) {
             drivePanel.setSyncStatus(message, busy);
             if (!busy) {
@@ -426,6 +440,45 @@ public final class MainActivity extends Activity {
         updateSessionViews();
     }
 
+    private void chooseTheme() {
+        boolean dark = VaultStyle.isDark(this);
+        new AlertDialog.Builder(this).setTitle("Theme")
+                .setSingleChoiceItems(new String[] {"Light", "Dark"}, dark ? 1 : 0, (dialog, choice) -> {
+                    dialog.dismiss();
+                    if ((choice == 1) != dark) changeTheme(choice == 1);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void changeTheme(boolean dark) {
+        if (driveBusy) {
+            new AlertDialog.Builder(this).setMessage("Wait for Google Drive to finish before changing the theme.")
+                    .setPositiveButton("OK", null)
+                    .show();
+            return;
+        }
+        if (sessions.isEmpty()) {
+            applyTheme(dark);
+        } else {
+            new AlertDialog.Builder(this).setTitle("Change theme?")
+                    .setMessage("Changing the theme will close your open terminals.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Change theme", (dialog, choice) -> applyTheme(dark))
+                    .show();
+        }
+    }
+
+    private void applyTheme(boolean dark) {
+        getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE).edit().putBoolean(DARK_THEME, dark).apply();
+        recreate();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean(SHOW_SETTINGS, page == Page.SETTINGS);
+        super.onSaveInstanceState(state);
+    }
+
     private void renderWorkspace() {
         if (formView.getParent() instanceof LinearLayout) {
             ((LinearLayout) formView.getParent()).removeView(formView);
@@ -471,13 +524,14 @@ public final class MainActivity extends Activity {
         navigate(navigation, "Settings", Page.SETTINGS, R.drawable.vault_settings, wide);
 
         pageBody = column();
-        pageBody.setBackground(VaultStyle.background(this, VaultStyle.SURFACE, VaultStyle.BORDER, 10));
+        pageBody.setBackground(VaultStyle.background(this, VaultStyle.surface(this), VaultStyle.border(this), 10));
         pageBody.setClipToOutline(true);
         workspace.addView(pageBody, wide ? new LinearLayout.LayoutParams(0, -1, 1)
                 : new LinearLayout.LayoutParams(-1, 0, 1));
         if (page == Page.SETTINGS) {
             LinearLayout content = scrollContent(pageBody);
             content.addView(heading("Settings"));
+            content.addView(button(VaultStyle.isDark(this) ? "Theme · Dark" : "Theme · Light", this::chooseTheme));
             content.addView(button("AI providers", () -> {
                 page = Page.AI_SETTINGS;
                 renderWorkspace();
@@ -504,7 +558,7 @@ public final class MainActivity extends Activity {
             split.addView(hosts, new LinearLayout.LayoutParams(0, -1, 1));
             renderHosts(hosts);
             if (editing) {
-                formView.setBackground(VaultStyle.background(this, VaultStyle.SURFACE, VaultStyle.BORDER, 8));
+                formView.setBackground(VaultStyle.background(this, VaultStyle.surface(this), VaultStyle.border(this), 8));
                 split.addView(formView, new LinearLayout.LayoutParams(dp(300), -1));
             }
         }
@@ -524,14 +578,15 @@ public final class MainActivity extends Activity {
         item.setGravity(Gravity.CENTER_VERTICAL | (wide ? Gravity.START : Gravity.CENTER_HORIZONTAL));
         if (wide) {
             android.graphics.drawable.Drawable drawable = getDrawable(icon).mutate();
-            drawable.setTint(VaultStyle.TEXT);
+            drawable.setTint(VaultStyle.text(this));
             drawable.setBounds(0, 0, dp(18), dp(18));
             item.setCompoundDrawablesRelative(drawable, null, null, null);
             item.setCompoundDrawablePadding(dp(8));
         }
-        item.setBackground(VaultStyle.background(this, (page == destination || (destination == Page.SETTINGS && page == Page.AI_SETTINGS)) ? VaultStyle.SELECTED
-                : VaultStyle.BACKGROUND, 0, 6));
-        item.setSelected(page == destination);
+        boolean selected = page == destination || (destination == Page.SETTINGS && page == Page.AI_SETTINGS);
+        int fill = selected ? VaultStyle.selected(this) : VaultStyle.backgroundColor(this);
+        item.setBackground(VaultStyle.background(this, fill, 0, 6));
+        item.setSelected(selected);
         LinearLayout.LayoutParams size = wide ? new LinearLayout.LayoutParams(-1, dp(48))
                 : new LinearLayout.LayoutParams(-2, dp(48));
         size.setMargins(dp(2), dp(1), dp(2), dp(1));
@@ -557,6 +612,7 @@ public final class MainActivity extends Activity {
         search.setContentDescription("Find a host");
         VaultStyle.styleField(search);
         search.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.vault_search, 0, 0, 0);
+        search.setCompoundDrawableTintList(ColorStateList.valueOf(VaultStyle.muted(this)));
         search.setCompoundDrawablePadding(dp(7));
         search.setText(filter);
         search.addTextChangedListener(new TextWatcher() {
@@ -573,7 +629,7 @@ public final class MainActivity extends Activity {
         LinearLayout context = row();
         context.setPadding(dp(13), 0, dp(10), 0);
         TextView breadcrumb = label("All hosts", 13);
-        breadcrumb.setTextColor(0xff087655);
+        breadcrumb.setTextColor(VaultStyle.isDark(this) ? VaultStyle.accent(this) : 0xff087655);
         context.addView(breadcrumb, new LinearLayout.LayoutParams(0, -2, 1));
         context.addView(button("Quick Connect", () -> openEditor(null, "Quick Connect", -1)));
         hosts.addView(context);
@@ -632,8 +688,8 @@ public final class MainActivity extends Activity {
         item.setMinimumHeight(dp(54));
         item.setFocusable(true);
         item.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x1711192d), null,
-                VaultStyle.background(this, VaultStyle.SURFACE, 0, 7)));
+                ColorStateList.valueOf(VaultStyle.isDark(this) ? 0x20ffffff : 0x1711192d), null,
+                VaultStyle.background(this, VaultStyle.surface(this), 0, 7)));
         item.setOnClickListener(view -> action.run());
         ImageView icon = new ImageView(this);
         icon.setImageResource(iconResource);
@@ -643,7 +699,7 @@ public final class MainActivity extends Activity {
         LinearLayout text = column();
         text.setPadding(dp(10), 0, 0, 0);
         TextView name = label(title, 14);
-        name.setTextColor(VaultStyle.TEXT);
+        name.setTextColor(VaultStyle.text(this));
         name.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         text.addView(name);
         TextView detail = label(subtitle, 12);
@@ -734,7 +790,7 @@ public final class MainActivity extends Activity {
 
     private void showTerminal(Connection item) {
         LinearLayout content = column();
-        content.setBackground(VaultStyle.background(this, TERMINAL_BACKGROUND, VaultStyle.BORDER, 0));
+        content.setBackground(VaultStyle.background(this, TERMINAL_BACKGROUND, VaultStyle.border(this), 0));
         item.view = content;
         View title = terminalPaneTitle(item);
         content.addView(title);
@@ -770,7 +826,7 @@ public final class MainActivity extends Activity {
 
     private View terminalPaneTitle(Connection item) {
         LinearLayout strip = row();
-        strip.setBackgroundColor(VaultStyle.SURFACE);
+        strip.setBackgroundColor(VaultStyle.surface(this));
         Button name = button(item.profile.title(), () -> showSession(item));
         name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         name.setMaxLines(1);
@@ -849,7 +905,7 @@ public final class MainActivity extends Activity {
             tab.setEllipsize(TextUtils.TruncateAt.END);
             tab.setSelected(item == activeSession);
             if (item == activeSession) {
-                tab.setBackground(VaultStyle.background(this, VaultStyle.SELECTED, VaultStyle.BORDER, 6));
+                tab.setBackground(VaultStyle.background(this, VaultStyle.selected(this), VaultStyle.border(this), 6));
             }
             sessionTabs.addView(tab);
         }
@@ -944,13 +1000,13 @@ public final class MainActivity extends Activity {
         TextView label = new TextView(this);
         label.setText(name);
         label.setTextSize(size);
-        label.setTextColor(VaultStyle.MUTED);
+        label.setTextColor(VaultStyle.muted(this));
         return label;
     }
 
     private TextView heading(String text) {
         TextView result = label(text, 18);
-        result.setTextColor(VaultStyle.TEXT);
+        result.setTextColor(VaultStyle.text(this));
         result.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         return result;
     }

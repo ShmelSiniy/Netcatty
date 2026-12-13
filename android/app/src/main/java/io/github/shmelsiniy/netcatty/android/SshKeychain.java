@@ -51,7 +51,7 @@ final class SshKeychain implements AutoCloseable {
     private TextView text(String value, int size) {
         TextView view = new TextView(activity);
         view.setText(value);
-        view.setTextColor(size > 14 ? VaultStyle.TEXT : VaultStyle.MUTED);
+        view.setTextColor(size > 14 ? VaultStyle.text(activity) : VaultStyle.muted(activity));
         view.setTextSize(size);
         int space = VaultStyle.dp(activity, 8);
         view.setPadding(0, space, 0, space);

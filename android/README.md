@@ -37,6 +37,13 @@ for manual chat in **Catty**. The app stores the provider settings encrypted on
 the device. Only chat messages you submit are sent to the configured endpoint.
 Catty does not read terminal content or run commands.
 
+## Appearance
+
+Open **Settings → Theme** and choose **Light** or **Dark**. Netcatty remembers
+the selection on this device. Changing the theme reloads the app and asks for
+confirmation if any SSH sessions are open. Terminal colors follow the synced
+desktop terminal settings.
+
 ## Build a signed debug APK
 
 From the repository root on x86-64 Linux, use JDK 17 or 21, Bash, curl, unzip,
@@ -69,12 +76,13 @@ matching OAuth registration and cannot install over the existing package.
    `io.github.shmelsiniy.netcatty.android`, using the SHA-1 of the APK's signing
    certificate printed by the build. If the Google Cloud app is in testing
    mode, add your Google account to its test users.
-3. On a device with Google Play services, open **Settings → Google Drive
-   setup** to view the package and SHA-1 for the installed build. Tap
-   **Connect Google Drive** or **Reconnect Google Drive**, choose the same
-   Google account that you use on the PC, and grant access. If Google reports
-   a setup error, ask the owner of the desktop OAuth project to verify the
-   Android client and consent settings.
+3. On a device with Google Play services, tap **Settings → Connect Google
+   Drive** and grant access. To select the same account that you use on the PC
+   explicitly, tap **Choose Google account**.
+4. If authorization ends immediately after account selection, open
+   **Settings → Google Drive setup**. Share the installed package name and
+   signing certificate SHA-1 shown there with the owner of the desktop OAuth
+   project so they can verify the Android client and consent settings.
 
 Google Play services handles authorization using the Android package and
 certificate. No OAuth client secret is needed in the APK. The app requests

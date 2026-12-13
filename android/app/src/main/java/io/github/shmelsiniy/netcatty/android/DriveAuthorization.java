@@ -1,6 +1,9 @@
 package io.github.shmelsiniy.netcatty.android;
 
+import android.accounts.Account;
+import android.accounts.AccountManager;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -45,11 +48,14 @@ final class DriveAuthorization implements AutoCloseable {
     }
 
     private static final int REQUEST_DRIVE = 4021;
+    private static final int REQUEST_ACCOUNT = 4023;
+    private static final String GOOGLE_ACCOUNT_TYPE = "com.google";
     private static final String APP_DATA = "https://www.googleapis.com/auth/drive.appdata";
     private static final String CHECK_URL = "https://www.googleapis.com/drive/v3/files"
             + "?spaces=appDataFolder&pageSize=1&fields=files%28id%29";
-    private static final String INCOMPLETE = "Google did not finish authorization. Try again with the PC account. "
-            + "If the prompt closes immediately, open Google Drive setup.";
+    private static final String INCOMPLETE = "Google ended authorization before granting access. "
+            + "Try Choose Google account and select the account used on the PC. "
+            + "If this continues, open Google Drive setup to check the Android OAuth registration.";
     private static final String SETUP = "Open Google Drive setup and ask the desktop app owner "
             + "to verify this APK’s Android OAuth registration.";
 
@@ -59,7 +65,10 @@ final class DriveAuthorization implements AutoCloseable {
     private Listener listener;
     private AuthorizationClient client;
     private boolean busy;
+    private boolean choosingAccount;
     private boolean awaitingConsent;
+    private Account selectedAccount;
+    private Account pendingAccount;
     private Operation pendingOperation;
     private volatile boolean closed;
 
@@ -68,29 +77,49 @@ final class DriveAuthorization implements AutoCloseable {
         this.listener = listener;
     }
 
-    void connect() {
-        authorize(null);
+    void connect(boolean chooseAccount) {
+        if (!chooseAccount) {
+            authorize(null);
+            return;
+        }
+        if (!begin(null)) return;
+        try {
+            Intent picker = AccountManager.newChooseAccountIntent(selectedAccount, null,
+                    new String[] {GOOGLE_ACCOUNT_TYPE}, null, null, null, null);
+            choosingAccount = true;
+            listener.onDriveStatus("Choose the Google account used on the PC.", true, false);
+            activity.startActivityForResult(picker, REQUEST_ACCOUNT);
+        } catch (ActivityNotFoundException | SecurityException failure) {
+            finish("Could not open the Google account picker. Add your Google account in Android Settings.", false);
+        }
     }
 
     void authorize(Operation operation) {
+        if (begin(operation)) requestAuthorization(selectedAccount);
+    }
+
+    private boolean begin(Operation operation) {
         if (activity == null || busy) {
             if (operation != null) operation.clear();
-            return;
+            return false;
         }
         pendingOperation = operation;
         int available = GoogleApiAvailabilityLight.getInstance().isGooglePlayServicesAvailable(activity);
         if (available != ConnectionResult.SUCCESS) {
             finish("Google Drive requires Google Play services. Enable or update it and try again.", false);
-            return;
+            return false;
         }
         busy = true;
+        return true;
+    }
+
+    private void requestAuthorization(Account account) {
         listener.onDriveStatus("Requesting Google Drive access...", true, false);
         client = Identity.getAuthorizationClient(activity);
         AuthorizationRequest.Builder request = AuthorizationRequest.builder()
                 .setRequestedScopes(Collections.singletonList(new Scope(APP_DATA)))
                 .setOptOutIncludingGrantedScopes(true);
-        // An explicit connection can switch accounts without revoking desktop grants.
-        if (operation == null) request.setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT);
+        if (account != null) request.setAccount(account);
         client.authorize(request.build()).addOnSuccessListener(this::handleResult)
                 .addOnFailureListener(this::authorizationFailed)
                 .addOnCanceledListener(() -> {
@@ -131,6 +160,7 @@ final class DriveAuthorization implements AutoCloseable {
                     // Discard the expired cached token so the next attempt can get a fresh one.
                     client.clearToken(ClearTokenRequest.builder().setToken(token).build());
                 }
+                if (code == 200 && pendingAccount != null) selectedAccount = pendingAccount;
                 finish(statusForResponse(code), code == 200);
             });
         });
@@ -165,6 +195,23 @@ final class DriveAuthorization implements AutoCloseable {
     }
 
     boolean onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_ACCOUNT) {
+            if (!choosingAccount || activity == null) return true;
+            choosingAccount = false;
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                finish("Google account selection was canceled.", false);
+                return true;
+            }
+            String name = data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME);
+            String type = data.getStringExtra(AccountManager.KEY_ACCOUNT_TYPE);
+            if (name == null || name.isEmpty() || !GOOGLE_ACCOUNT_TYPE.equals(type)) {
+                finish("The account picker did not return a Google account. Try again.", false);
+                return true;
+            }
+            pendingAccount = new Account(name, type);
+            requestAuthorization(pendingAccount);
+            return true;
+        }
         if (requestCode != REQUEST_DRIVE) return false;
         if (!awaitingConsent || activity == null) return true;
         awaitingConsent = false;
@@ -283,6 +330,9 @@ final class DriveAuthorization implements AutoCloseable {
             pendingOperation = null;
         }
         busy = false;
+        choosingAccount = false;
+        awaitingConsent = false;
+        pendingAccount = null;
         listener.onDriveStatus(message, false, connected);
     }
 

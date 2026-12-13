@@ -15,7 +15,7 @@ import android.widget.TextView;
 /** Activity-owned presentation for explicit Google Drive sync actions. */
 final class DriveSyncPanel implements AutoCloseable {
     interface Listener {
-        void onConnect();
+        void onConnect(boolean chooseAccount);
         /** The listener owns and must wipe the passphrase array after use. */
         void onSync(char[] passphrase, boolean upload);
     }
@@ -26,6 +26,7 @@ final class DriveSyncPanel implements AutoCloseable {
     private final TextView authorizationStatus;
     private final TextView syncStatus;
     private final Button connect;
+    private final Button chooseAccount;
     private final Button download;
     private final Button upload;
     private boolean authorizing;
@@ -41,18 +42,20 @@ final class DriveSyncPanel implements AutoCloseable {
         this.listener = listener;
         view = new LinearLayout(activity);
         view.setOrientation(LinearLayout.VERTICAL);
-        view.setBackground(VaultStyle.background(activity, VaultStyle.SURFACE, VaultStyle.BORDER, 12));
+        view.setBackground(VaultStyle.background(activity, VaultStyle.surface(activity), VaultStyle.border(activity), 12));
         view.setPadding(dp(16), dp(16), dp(16), dp(16));
         TextView heading = text("Google Drive", 17);
-        heading.setTextColor(VaultStyle.TEXT);
+        heading.setTextColor(VaultStyle.text(activity));
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         heading.setPadding(0, 0, 0, dp(4));
         view.addView(heading);
         authorizationStatus = text("Connect to access Netcatty's folder in Google Drive.", 14);
         authorizationStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         view.addView(authorizationStatus);
-        connect = VaultStyle.button(activity, "Connect Google Drive", listener::onConnect, true);
+        connect = VaultStyle.button(activity, "Connect Google Drive", () -> listener.onConnect(false), true);
         addButton(connect);
+        chooseAccount = VaultStyle.button(activity, "Choose Google account", () -> listener.onConnect(true), false);
+        addButton(chooseAccount);
         addButton(VaultStyle.button(activity, "Google Drive setup", this::showSetup, false));
         syncStatus = text("Download hosts, snippets and terminal settings from your PC, or send new hosts.", 14);
         syncStatus.setPadding(0, dp(14), 0, 0);
@@ -88,6 +91,7 @@ final class DriveSyncPanel implements AutoCloseable {
     private void updateButtons() {
         boolean enabled = !authorizing && !syncing;
         connect.setEnabled(enabled);
+        chooseAccount.setEnabled(enabled);
         connect.setText(connected ? "Reconnect Google Drive" : "Connect Google Drive");
         download.setEnabled(enabled);
         upload.setEnabled(enabled && uploadAvailable);
@@ -97,9 +101,9 @@ final class DriveSyncPanel implements AutoCloseable {
         if (setupDialog != null) return;
         String registration = "Android package\n" + activity.getPackageName()
                 + "\n\nSigning certificate SHA-1\n" + DriveAuthorization.signingFingerprint(activity);
-        String instructions = "Choose the same Google account you use in Netcatty on your PC. "
-                + "Allow access to app data. If Google closes the prompt or denies access, "
-                + "send the details below to the desktop app owner.\n\n"
+        String instructions = "Use Choose Google account to select the account you use in Netcatty on your PC. "
+                + "Allow access to app data. If Google ends authorization after account selection, "
+                + "ask the desktop app owner to verify the Android OAuth registration below.\n\n"
                 + registration
                 + "\n\nFor the project owner\n"
                 + "1. In Google Cloud, select the project used by the desktop OAuth client. "
@@ -118,13 +122,13 @@ final class DriveSyncPanel implements AutoCloseable {
         dialog.setOnDismissListener(ignored -> setupDialog = null);
         dialog.show();
         Button copy = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        copy.setTextColor(VaultStyle.TEXT);
+        copy.setTextColor(VaultStyle.text(activity));
         copy.setOnClickListener(v -> {
             ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
             clipboard.setPrimaryClip(ClipData.newPlainText("Netcatty Android OAuth", registration));
             copy.setText("Copied");
         });
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(VaultStyle.MUTED);
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(VaultStyle.muted(activity));
     }
 
     private void requestPassphrase(boolean send) {
@@ -138,7 +142,7 @@ final class DriveSyncPanel implements AutoCloseable {
         content.addView(explanation);
         TextView label = text("Sync passphrase", 14);
         label.setPadding(0, dp(12), 0, dp(6));
-        label.setTextColor(VaultStyle.TEXT);
+        label.setTextColor(VaultStyle.text(activity));
         content.addView(label);
         EditText field = new EditText(activity);
         passphraseField = field;
@@ -167,15 +171,15 @@ final class DriveSyncPanel implements AutoCloseable {
             passphraseDialog = null;
         });
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(VaultStyle.MUTED);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(VaultStyle.TEXT);
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(VaultStyle.muted(activity));
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(VaultStyle.text(activity));
     }
 
     private TextView text(String value, int size) {
         TextView result = new TextView(activity);
         result.setText(value);
         result.setTextSize(size);
-        result.setTextColor(VaultStyle.MUTED);
+        result.setTextColor(VaultStyle.muted(activity));
         return result;
     }
 

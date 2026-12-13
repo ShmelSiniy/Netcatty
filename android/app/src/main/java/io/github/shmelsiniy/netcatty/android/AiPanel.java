@@ -45,7 +45,7 @@ final class AiPanel implements AutoCloseable {
         this.activity = activity;
         storage = SyncedDataStore.forAi(activity);
         view = column();
-        view.setBackground(background(activity, SURFACE, BORDER, 12));
+        view.setBackground(background(activity, VaultStyle.surface(activity), VaultStyle.border(activity), 12));
         int pad = dp(activity, 12);
         view.setPadding(pad, pad, pad, pad);
         view.addView(actions(button(activity, "✦  Catty", this::showChat, false),
@@ -190,13 +190,13 @@ final class AiPanel implements AutoCloseable {
                         conversation.add(assistant);
                         prompt.setText("");
                         TextView bubble = label(question, 15, true);
-                        bubble.setBackground(background(activity, BACKGROUND, 0, 10));
+                        bubble.setBackground(background(activity, VaultStyle.backgroundColor(activity), 0, 10));
                         int pad = dp(activity, 10);
                         bubble.setPadding(pad, pad, pad, pad);
                         bubble.setTextIsSelectable(true);
                         messages.addView(bubble);
                         TextView answer = label(reply, 15, false);
-                        answer.setTextColor(TEXT);
+                        answer.setTextColor(VaultStyle.text(activity));
                         answer.setTextIsSelectable(true);
                         messages.addView(answer);
                         history.post(() -> history.scrollTo(0, bubble.getTop()));
@@ -249,7 +249,7 @@ final class AiPanel implements AutoCloseable {
         TextView text = new TextView(activity);
         text.setText(value);
         text.setTextSize(size);
-        text.setTextColor(strong ? TEXT : MUTED);
+        text.setTextColor(strong ? VaultStyle.text(activity) : VaultStyle.muted(activity));
         if (strong) text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         text.setPadding(0, dp(activity, 8), 0, dp(activity, 6));
         return text;

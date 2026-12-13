@@ -46,19 +46,19 @@ final class WorkspacePanel {
         this.listener = listener;
         view = new ScrollView(activity);
         view.setFillViewport(true);
-        view.setBackgroundColor(VaultStyle.BACKGROUND);
+        view.setBackgroundColor(VaultStyle.backgroundColor(activity));
         LinearLayout content = column();
         content.setPadding(dp(16), dp(20), dp(16), dp(24));
         view.addView(content);
-        TextView heading = text("Workspaces", 24, VaultStyle.TEXT);
+        TextView heading = text("Workspaces", 24, VaultStyle.text(activity));
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         content.addView(heading);
-        TextView subtitle = text("Open terminals", 14, VaultStyle.MUTED);
+        TextView subtitle = text("Open terminals", 14, VaultStyle.muted(activity));
         subtitle.setPadding(0, dp(4), 0, dp(16));
         content.addView(subtitle);
         Button newSession = VaultStyle.button(activity, "Open hosts", listener::onOpenHosts, true);
         content.addView(newSession, new LinearLayout.LayoutParams(-1, dp(48)));
-        count = text("SESSIONS", 12, VaultStyle.MUTED);
+        count = text("SESSIONS", 12, VaultStyle.muted(activity));
         count.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         count.setPadding(0, dp(24), 0, dp(8));
         count.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -76,11 +76,11 @@ final class WorkspacePanel {
         if (size == 0) {
             LinearLayout empty = column();
             empty.setPadding(dp(16), dp(18), dp(16), dp(18));
-            empty.setBackground(VaultStyle.background(activity, VaultStyle.SURFACE, VaultStyle.BORDER, 10));
-            TextView title = text("No open terminals", 16, VaultStyle.TEXT);
+            empty.setBackground(VaultStyle.background(activity, VaultStyle.surface(activity), VaultStyle.border(activity), 10));
+            TextView title = text("No open terminals", 16, VaultStyle.text(activity));
             title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             empty.addView(title);
-            TextView detail = text("Open a host to start a terminal session.", 14, VaultStyle.MUTED);
+            TextView detail = text("Open a host to start a terminal session.", 14, VaultStyle.muted(activity));
             detail.setPadding(0, dp(5), 0, 0);
             empty.addView(detail);
             list.addView(empty);
@@ -93,18 +93,18 @@ final class WorkspacePanel {
         LinearLayout card = column();
         card.setPadding(dp(12), dp(12), dp(12), dp(10));
         card.setBackground(VaultStyle.background(activity,
-                item.selected ? VaultStyle.SELECTED : VaultStyle.SURFACE,
-                item.selected ? VaultStyle.ACCENT : VaultStyle.BORDER, 10));
+                item.selected ? VaultStyle.selected(activity) : VaultStyle.surface(activity),
+                item.selected ? VaultStyle.accent(activity) : VaultStyle.border(activity), 10));
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
         cardParams.bottomMargin = dp(8);
         list.addView(card, cardParams);
-        TextView title = text(item.title == null ? "Terminal" : item.title, 16, VaultStyle.TEXT);
+        TextView title = text(item.title == null ? "Terminal" : item.title, 16, VaultStyle.text(activity));
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         card.addView(title);
         TextView state = text((item.selected ? "Current · " : "")
-                + (item.status == null ? "" : item.status), 13, VaultStyle.MUTED);
+                + (item.status == null ? "" : item.status), 13, VaultStyle.muted(activity));
         state.setPadding(0, dp(3), 0, dp(8));
         card.addView(state);
         LinearLayout actions = new LinearLayout(activity);

@@ -1,0 +1,11 @@
+<resources>
+    <style name="Theme.Netcatty" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#38BDF8</item>
+        <item name="android:statusBarColor">#121925</item>
+        <item name="android:navigationBarColor">#121925</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">#121925</item>
+    </style>
+</resources>
