@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <title>Terminal</title>
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="terminal.css">
+</head>
+<body>
+  <main id="terminal" aria-label="Terminal"></main>
+  <nav class="keys" aria-label="Terminal shortcut keys">
+    <button type="button" data-key="\u001b" aria-label="Escape">Esc</button>
+    <button type="button" data-key="\u0009" aria-label="Tab">Tab</button>
+    <button type="button" data-key="\u0003" aria-label="Control C">Ctrl C</button>
+    <button type="button" data-key="\u001b[A" aria-label="Up arrow">↑</button>
+    <button type="button" data-key="\u001b[B" aria-label="Down arrow">↓</button>
+    <button type="button" data-key="\u001b[D" aria-label="Left arrow">←</button>
+    <button type="button" data-key="\u001b[C" aria-label="Right arrow">→</button>
+    <button type="button" id="keyboard" aria-label="Show keyboard">⌨</button>
+  </nav>
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
+  <script src="desktop-themes.js"></script>
+  <script src="terminal.js"></script>
+</body>
+</html>

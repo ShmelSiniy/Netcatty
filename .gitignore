@@ -51,6 +51,8 @@
 !/.agents/environment.json
 !.github/
 !.github/**
+!android/
+!android/**
 !application/
 !application/**
 !build/
