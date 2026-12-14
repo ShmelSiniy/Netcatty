@@ -85,6 +85,7 @@ public final class MainActivity extends Activity {
     private TextView editorTitle;
     private Button removeHost;
     private int selectedLocalIndex = -1;
+    private String selectedImportedId;
     private Profile editorProfile;
     private String editorHostName;
     private boolean editing;
@@ -640,6 +641,7 @@ public final class MainActivity extends Activity {
         });
         tools.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
         tools.addView(primaryButton("+ New Host", () -> openEditor(null, "", -1)));
+        tools.addView(button("Select hosts", this::selectHosts));
         hosts.addView(tools);
         LinearLayout context = row();
         context.setPadding(dp(13), 0, dp(10), 0);
@@ -660,17 +662,17 @@ public final class MainActivity extends Activity {
             try {
                 Profile profile = Profile.fromJson(local.getJSONObject(i));
                 int index = i;
-                addHostRow(grouped, "Hosts", profile.host, profile, query, index, false, "");
+                addHostRow(grouped, "Hosts", profile.host, profile, query, index, false, "", null);
             } catch (JSONException ignored) {}
         }
         JSONArray imported = desktopData.optJSONArray("profiles");
         for (int i = 0; imported != null && i < imported.length(); i++) {
             JSONObject item = imported.optJSONObject(i);
-            if (item == null) continue;
+            if (item == null || hiddenImportedHosts().contains(item.optString("id"))) continue;
             Profile profile = new Profile(item.optString("hostname"), item.optInt("port", 22), item.optString("username"));
             String group = item.optString("group");
             addHostRow(grouped, group.isEmpty() ? "PC hosts" : group,
-                    item.optString("label", profile.host), profile, query, -1, true, hostDistro(item));
+                    item.optString("label", profile.host), profile, query, -1, true, hostDistro(item), item.optString("id"));
         }
         if (grouped.isEmpty()) {
             hostList.addView(label(query.isEmpty() ? "No hosts yet. Add a host or download your PC vault in Settings."
@@ -702,12 +704,13 @@ public final class MainActivity extends Activity {
     }
 
     private void addHostRow(Map<String, List<Runnable>> groups, String group, String title,
-                            Profile profile, String query, int index, boolean imported, String distro) {
+                            Profile profile, String query, int index, boolean imported, String distro, String importedId) {
         String searchable = title + " " + profile.title() + " " + group;
         if (!searchable.toLowerCase(Locale.ROOT).contains(query)) return;
         groups.computeIfAbsent(group, key -> new ArrayList<>()).add(() -> hostList.addView(
                 vaultRow(title, profile.title(), distroIcon(distro),
-                        distroColor(distro, imported), () -> openEditor(profile, title, index))));
+                        distroColor(distro, imported), () -> { openEditor(profile, title, index); selectedImportedId = importedId;
+                            removeHost.setVisibility(View.VISIBLE); })));
     }
 
     private String hostDistro(JSONObject host) {
@@ -798,6 +801,7 @@ public final class MainActivity extends Activity {
 
     private void openEditor(Profile profile, String title, int index) {
         selectedLocalIndex = index;
+        selectedImportedId = null;
         editorProfile = profile;
         editorHostName = profile == null ? null : title;
         editing = true;
@@ -816,7 +820,109 @@ public final class MainActivity extends Activity {
         root.requestFocus();
     }
 
+    private java.util.Set<String> hiddenImportedHosts() {
+        return new java.util.HashSet<>(getPreferences(MODE_PRIVATE)
+                .getStringSet("hidden_imported_hosts", java.util.Collections.emptySet()));
+    }
+
+    private void selectHosts() {
+        List<Profile> choices = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        List<String> ids = new ArrayList<>();
+        JSONArray local = profiles();
+        for (int i = 0; i < local.length(); i++) {
+            try {
+                Profile profile = Profile.fromJson(local.getJSONObject(i));
+                choices.add(profile);
+                names.add(profile.host);
+                ids.add("local:" + i);
+            } catch (JSONException ignored) {}
+        }
+        JSONArray imported = desktopData.optJSONArray("profiles");
+        java.util.Set<String> hidden = hiddenImportedHosts();
+        for (int i = 0; imported != null && i < imported.length(); i++) {
+            JSONObject item = imported.optJSONObject(i);
+            if (item == null || hidden.contains(item.optString("id"))) continue;
+            Profile profile = new Profile(item.optString("hostname"), item.optInt("port", 22), item.optString("username"));
+            choices.add(profile);
+            names.add(item.optString("label", profile.host));
+            ids.add("pc:" + item.optString("id"));
+        }
+        if (choices.isEmpty()) {
+            new AlertDialog.Builder(this).setMessage("No hosts available.").setPositiveButton("OK", null).show();
+            return;
+        }
+        boolean[] selected = new boolean[choices.size()];
+        new AlertDialog.Builder(this).setTitle("Select hosts")
+                .setMultiChoiceItems(names.toArray(new String[0]), selected,
+                        (dialog, index, checked) -> selected[index] = checked)
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Delete", (dialog, which) -> {
+                    JSONArray saved = profiles();
+                    java.util.Set<String> removed = hiddenImportedHosts();
+                    for (int i = selected.length - 1; i >= 0; i--) {
+                        if (!selected[i]) continue;
+                        String id = ids.get(i);
+                        if (id.startsWith("local:")) saved.remove(Integer.parseInt(id.substring(6)));
+                        else removed.add(id.substring(3));
+                    }
+                    storeProfiles(saved);
+                    getPreferences(MODE_PRIVATE).edit().putStringSet("hidden_imported_hosts", removed).apply();
+                    updateHostList();
+                })
+                .setPositiveButton("Open terminals", (dialog, which) -> {
+                    int count = 0;
+                    for (boolean choice : selected) if (choice) count++;
+                    if (count == 0) return;
+                    if (count > MAX_SESSIONS - sessions.size()) {
+                        new AlertDialog.Builder(this).setMessage("You can have up to " + MAX_SESSIONS
+                                + " terminal sessions open.").setPositiveButton("OK", null).show();
+                        return;
+                    }
+                    openSelectedHosts(choices, names, selected, 0);
+                }).show();
+    }
+
+    private void openSelectedHosts(List<Profile> choices, List<String> names, boolean[] selected, int index) {
+        while (index < selected.length && !selected[index]) index++;
+        if (index >= selected.length) return;
+        final int current = index;
+        Profile profile = choices.get(current);
+        EditText password = new EditText(this);
+        password.setSingleLine(true);
+        password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setSaveEnabled(false);
+        new AlertDialog.Builder(this).setTitle(names.get(current))
+                .setMessage("Enter the SSH password or saved key passphrase.")
+                .setView(password).setNegativeButton("Cancel", null)
+                .setPositiveButton("Open", (dialog, which) -> {
+                    String savedKey = getPreferences(MODE_PRIVATE).getString(keyPreference(profile), null);
+                    keychain.restoreSelection(savedKey);
+                    if (keychain.isSavedKeyUnavailable()) {
+                        status.setText("Saved SSH key unavailable for " + names.get(current));
+                        password.setText("");
+                        return;
+                    }
+                    Connection item = new Connection(profile, names.get(current), password.getText().toString(),
+                            keychain.selectedKey());
+                    password.setText("");
+                    sessions.put(item.id, item);
+                    showTerminal(item);
+                    openSelectedHosts(choices, names, selected, current + 1);
+                }).show();
+    }
+
     private void removeSelectedProfile() {
+        if (selectedImportedId != null) {
+            java.util.Set<String> hidden = hiddenImportedHosts();
+            hidden.add(selectedImportedId);
+            getPreferences(MODE_PRIVATE).edit().putStringSet("hidden_imported_hosts", hidden).apply();
+            selectedImportedId = null;
+            editing = false;
+            passwordField.setText("");
+            renderWorkspace();
+            return;
+        }
         if (selectedLocalIndex < 0) return;
         JSONArray local = profiles();
         if (local.optJSONObject(selectedLocalIndex) == null) return;
