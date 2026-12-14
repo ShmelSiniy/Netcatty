@@ -278,6 +278,13 @@ public final class MainActivity extends Activity {
                 .put("terminal", DesktopVault.terminalSettings(payload));
         ensureActive();
         desktopStore.save(imported);
+        // An explicit download restores imported hosts that were removed locally.
+        java.util.Set<String> hidden = hiddenImportedHosts();
+        for (int i = 0; i < hosts.length(); i++) {
+            JSONObject host = hosts.optJSONObject(i);
+            if (host != null) hidden.remove(host.optString("id"));
+        }
+        getPreferences(MODE_PRIVATE).edit().putStringSet("hidden_imported_hosts", hidden).apply();
         hasNewDesktopData = true;
         ui.post(() -> {
             if (!destroyed) {
@@ -652,6 +659,28 @@ public final class MainActivity extends Activity {
         hostList.removeAllViews();
         String query = filter.trim().toLowerCase(Locale.ROOT);
         Map<String, List<Runnable>> grouped = new LinkedHashMap<>();
+        JSONArray downloaded = desktopData.optJSONArray("profiles");
+        java.util.Set<String> hiddenIds = hiddenImportedHosts();
+        boolean hasHiddenHosts = false;
+        for (int i = 0; downloaded != null && i < downloaded.length(); i++) {
+            JSONObject host = downloaded.optJSONObject(i);
+            if (host != null && hiddenIds.contains(host.optString("id"))) {
+                hasHiddenHosts = true;
+                break;
+            }
+        }
+        if (hasHiddenHosts) {
+            hostList.addView(button("Restore removed PC hosts", () -> {
+                java.util.Set<String> remaining = hiddenImportedHosts();
+                JSONArray current = desktopData.optJSONArray("profiles");
+                for (int i = 0; current != null && i < current.length(); i++) {
+                    JSONObject host = current.optJSONObject(i);
+                    if (host != null) remaining.remove(host.optString("id"));
+                }
+                getPreferences(MODE_PRIVATE).edit().putStringSet("hidden_imported_hosts", remaining).apply();
+                updateHostList();
+            }));
+        }
         JSONArray local = profiles();
         for (int i = 0; i < local.length(); i++) {
             try {
