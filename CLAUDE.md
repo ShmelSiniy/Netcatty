@@ -70,3 +70,13 @@ Issues that skip the format gate are auto-closed. When opening issues (including
 - PRs should follow `.github/PULL_REQUEST_TEMPLATE.md`.
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) and the "Reporting Issues & PRs" section in [AGENTS.md](./AGENTS.md).
+
+## Delegation to subagents
+
+To save main-context tokens, delegate these tasks to a subagent running on the Haiku model (Agent tool with `model: "haiku"`):
+
+- Searching the project (finding files, symbols, usages).
+- Reading large files and logs and summarizing the relevant parts.
+- Running tests (`npm test`, single test files) and reporting only the pass/fail summary and failure details.
+
+Ask the subagent to return a concise result, not raw dumps. Do edits and design decisions in the main session.
