@@ -643,11 +643,6 @@ public final class MainActivity extends Activity {
         tools.addView(primaryButton("+ New Host", () -> openEditor(null, "", -1)));
         tools.addView(button("Select hosts", this::selectHosts));
         hosts.addView(tools);
-        LinearLayout context = row();
-        context.setPadding(dp(13), 0, dp(10), 0);
-        context.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        context.addView(button("Quick Connect", () -> openEditor(null, "Quick Connect", -1)));
-        hosts.addView(context);
         hostList = scrollContent(hosts);
         updateHostList();
     }
