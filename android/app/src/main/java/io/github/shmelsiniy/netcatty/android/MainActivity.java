@@ -855,15 +855,28 @@ public final class MainActivity extends Activity {
         title.setTextSize(21);
         panel.addView(title);
         TextView count = label("0 selected", 13);
-        count.setPadding(0, dp(4), 0, dp(12));
-        panel.addView(count);
+        LinearLayout selectionHeader = row();
+        selectionHeader.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
+        List<android.widget.CheckBox> checkboxes = new ArrayList<>();
+        Button selectAll = button("Select all", () -> {
+            boolean allSelected = true;
+            for (boolean choice : selected) {
+                if (!choice) {
+                    allSelected = false;
+                    break;
+                }
+            }
+            for (android.widget.CheckBox checkbox : checkboxes) checkbox.setChecked(!allSelected);
+        });
+        selectionHeader.addView(selectAll);
+        panel.addView(selectionHeader);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(false);
         LinearLayout list = column();
         scroll.addView(list);
         int screenHeight = getResources().getDisplayMetrics().heightPixels;
-        int maxHeight = Math.max(dp(56), Math.min(screenHeight / 2, screenHeight - dp(250)));
+        int maxHeight = Math.max(dp(56), Math.min(screenHeight / 2, screenHeight - dp(290)));
         int listHeight = Math.min(maxHeight, choices.size() * dp(64));
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, listHeight));
         for (int i = 0; i < choices.size(); i++) {
@@ -881,11 +894,13 @@ public final class MainActivity extends Activity {
             LinearLayout.LayoutParams itemSize = new LinearLayout.LayoutParams(-1, -2);
             itemSize.bottomMargin = dp(6);
             list.addView(checkbox, itemSize);
+            checkboxes.add(checkbox);
             checkbox.setOnCheckedChangeListener((view, checked) -> {
                 selected[itemIndex] = checked;
                 int total = 0;
                 for (boolean choice : selected) if (choice) total++;
                 count.setText(total + " selected");
+                selectAll.setText(total == selected.length ? "Clear all" : "Select all");
             });
         }
         AlertDialog selectionDialog = new AlertDialog.Builder(this).setView(panel).create();
