@@ -853,34 +853,90 @@ public final class MainActivity extends Activity {
             return;
         }
         boolean[] selected = new boolean[choices.size()];
-        new AlertDialog.Builder(this).setTitle("Select hosts")
-                .setMultiChoiceItems(names.toArray(new String[0]), selected,
-                        (dialog, index, checked) -> selected[index] = checked)
-                .setNegativeButton("Cancel", null)
-                .setNeutralButton("Delete", (dialog, which) -> {
-                    JSONArray saved = profiles();
-                    java.util.Set<String> removed = hiddenImportedHosts();
-                    for (int i = selected.length - 1; i >= 0; i--) {
-                        if (!selected[i]) continue;
-                        String id = ids.get(i);
-                        if (id.startsWith("local:")) saved.remove(Integer.parseInt(id.substring(6)));
-                        else removed.add(id.substring(3));
-                    }
-                    storeProfiles(saved);
-                    getPreferences(MODE_PRIVATE).edit().putStringSet("hidden_imported_hosts", removed).apply();
-                    updateHostList();
-                })
-                .setPositiveButton("Open terminals", (dialog, which) -> {
-                    int count = 0;
-                    for (boolean choice : selected) if (choice) count++;
-                    if (count == 0) return;
-                    if (count > MAX_SESSIONS - sessions.size()) {
-                        new AlertDialog.Builder(this).setMessage("You can have up to " + MAX_SESSIONS
-                                + " terminal sessions open.").setPositiveButton("OK", null).show();
-                        return;
-                    }
-                    openSelectedHosts(choices, names, selected, 0);
-                }).show();
+        LinearLayout panel = column();
+        panel.setBackground(VaultStyle.glass(this, true));
+        panel.setPadding(dp(18), dp(18), dp(18), dp(14));
+        TextView title = heading("Select hosts");
+        title.setTextSize(21);
+        panel.addView(title);
+        TextView count = label("0 selected", 13);
+        count.setPadding(0, dp(4), 0, dp(12));
+        panel.addView(count);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(false);
+        LinearLayout list = column();
+        scroll.addView(list);
+        int screenHeight = getResources().getDisplayMetrics().heightPixels;
+        int maxHeight = Math.max(dp(56), Math.min(screenHeight / 2, screenHeight - dp(250)));
+        int listHeight = Math.min(maxHeight, choices.size() * dp(64));
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, listHeight));
+        for (int i = 0; i < choices.size(); i++) {
+            final int itemIndex = i;
+            android.widget.CheckBox checkbox = new android.widget.CheckBox(this);
+            checkbox.setText(names.get(i));
+            checkbox.setTextSize(15);
+            checkbox.setTextColor(VaultStyle.text(this));
+            checkbox.setButtonTintList(new ColorStateList(
+                    new int[][] {new int[] {android.R.attr.state_checked}, new int[] {}},
+                    new int[] {VaultStyle.accent(this), VaultStyle.muted(this)}));
+            checkbox.setPadding(dp(12), dp(4), dp(12), dp(4));
+            checkbox.setMinHeight(dp(56));
+            checkbox.setBackground(VaultStyle.glass(this, false));
+            LinearLayout.LayoutParams itemSize = new LinearLayout.LayoutParams(-1, -2);
+            itemSize.bottomMargin = dp(6);
+            list.addView(checkbox, itemSize);
+            checkbox.setOnCheckedChangeListener((view, checked) -> {
+                selected[itemIndex] = checked;
+                int total = 0;
+                for (boolean choice : selected) if (choice) total++;
+                count.setText(total + " selected");
+            });
+        }
+        AlertDialog selectionDialog = new AlertDialog.Builder(this).setView(panel).create();
+        LinearLayout actions = column();
+        actions.setPadding(0, dp(10), 0, 0);
+        panel.addView(actions);
+        actions.addView(primaryButton("Open terminals", () -> {
+            int total = 0;
+            for (boolean choice : selected) if (choice) total++;
+            if (total == 0) return;
+            if (total > MAX_SESSIONS - sessions.size()) {
+                new AlertDialog.Builder(this).setMessage("You can have up to " + MAX_SESSIONS
+                        + " terminal sessions open.").setPositiveButton("OK", null).show();
+                return;
+            }
+            selectionDialog.dismiss();
+            openSelectedHosts(choices, names, selected, 0);
+        }));
+        LinearLayout secondary = row();
+        actions.addView(secondary);
+        Button cancel = button("Cancel", selectionDialog::dismiss);
+        secondary.addView(cancel, new LinearLayout.LayoutParams(0, -2, 1));
+        Button delete = button("Delete", () -> {
+            JSONArray saved = profiles();
+            java.util.Set<String> removed = hiddenImportedHosts();
+            for (int i = selected.length - 1; i >= 0; i--) {
+                if (!selected[i]) continue;
+                String id = ids.get(i);
+                if (id.startsWith("local:")) saved.remove(Integer.parseInt(id.substring(6)));
+                else removed.add(id.substring(3));
+            }
+            storeProfiles(saved);
+            getPreferences(MODE_PRIVATE).edit().putStringSet("hidden_imported_hosts", removed).apply();
+            selectionDialog.dismiss();
+            updateHostList();
+        });
+        secondary.addView(delete, new LinearLayout.LayoutParams(0, -2, 1));
+        selectionDialog.setOnShowListener(ignored -> {
+            android.view.Window window = selectionDialog.getWindow();
+            if (window != null) {
+                window.setBackgroundDrawableResource(android.R.color.transparent);
+                int screenWidth = getResources().getDisplayMetrics().widthPixels;
+                window.setLayout(Math.min(screenWidth - dp(24), dp(480)), -2);
+            }
+        });
+        selectionDialog.show();
     }
 
     private void openSelectedHosts(List<Profile> choices, List<String> names, boolean[] selected, int index) {
