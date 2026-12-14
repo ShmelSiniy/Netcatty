@@ -82,7 +82,7 @@ final class DesktopVault {
                     .put("updatedAt", System.currentTimeMillis())
                     .put("deviceId", deviceId)
                     .put("deviceName", "Android")
-                    .put("appVersion", "0.7.0")
+                    .put("appVersion", "0.7.1")
                     .put("algorithm", "AES-256-GCM")
                     .put("kdf", "PBKDF2")
                     .put("kdfIterations", ITERATIONS)
@@ -210,6 +210,8 @@ final class DesktopVault {
                 String username = usernames.get(field(host, "identityId"));
                 result.put(new JSONObject().put("id", id).put("hostname", hostname)
                         .put("port", port).put("group", group)
+                        .put("distro", field(host, "distro")).put("distroMode", field(host, "distroMode"))
+                        .put("manualDistro", field(host, "manualDistro")).put("os", field(host, "os"))
                         .put("label", label.isEmpty() ? hostname : label)
                         .put("username", username == null ? field(host, "username") : username));
             }

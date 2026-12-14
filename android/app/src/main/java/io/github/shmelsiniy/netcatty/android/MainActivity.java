@@ -660,7 +660,7 @@ public final class MainActivity extends Activity {
             try {
                 Profile profile = Profile.fromJson(local.getJSONObject(i));
                 int index = i;
-                addHostRow(grouped, "Hosts", profile.host, profile, query, index, false);
+                addHostRow(grouped, "Hosts", profile.host, profile, query, index, false, "");
             } catch (JSONException ignored) {}
         }
         JSONArray imported = desktopData.optJSONArray("profiles");
@@ -670,7 +670,7 @@ public final class MainActivity extends Activity {
             Profile profile = new Profile(item.optString("hostname"), item.optInt("port", 22), item.optString("username"));
             String group = item.optString("group");
             addHostRow(grouped, group.isEmpty() ? "PC hosts" : group,
-                    item.optString("label", profile.host), profile, query, -1, true);
+                    item.optString("label", profile.host), profile, query, -1, true, hostDistro(item));
         }
         if (grouped.isEmpty()) {
             hostList.addView(label(query.isEmpty() ? "No hosts yet. Add a host or download your PC vault in Settings."
@@ -702,12 +702,69 @@ public final class MainActivity extends Activity {
     }
 
     private void addHostRow(Map<String, List<Runnable>> groups, String group, String title,
-                            Profile profile, String query, int index, boolean imported) {
+                            Profile profile, String query, int index, boolean imported, String distro) {
         String searchable = title + " " + profile.title() + " " + group;
         if (!searchable.toLowerCase(Locale.ROOT).contains(query)) return;
         groups.computeIfAbsent(group, key -> new ArrayList<>()).add(() -> hostList.addView(
-                vaultRow(title, profile.title(), R.drawable.vault_host,
-                        imported ? 0xff008779 : 0xff2e65ab, () -> openEditor(profile, title, index))));
+                vaultRow(title, profile.title(), distroIcon(distro),
+                        distroColor(distro, imported), () -> openEditor(profile, title, index))));
+    }
+
+    private String hostDistro(JSONObject host) {
+        String detected = host.optString("distro", "").toLowerCase(Locale.ROOT).trim();
+        String manual = host.optString("manualDistro", "").toLowerCase(Locale.ROOT).trim();
+        String value = "manual".equals(host.optString("distroMode")) && !manual.isEmpty() ? manual : detected;
+        if (value.isEmpty()) value = host.optString("os", "").toLowerCase(Locale.ROOT).trim();
+        String[] ids = {"ubuntu", "debian", "centos", "rocky", "fedora", "alpine", "arch",
+                "amazon", "opensuse", "redhat", "oracle", "kali", "almalinux", "alinux",
+                "openeuler", "macos", "freebsd", "windows", "linux", "cisco", "juniper",
+                "huawei", "h3c", "hpe", "mikrotik", "fortinet", "paloalto", "zyxel"};
+        if (value.contains("manjaro")) return "arch";
+        if (value.contains("darwin") || value.contains("mac os")) return "macos";
+        if (value.contains("amzn")) return "amazon";
+        if (value.contains("rhel") || value.contains("red hat")) return "redhat";
+        if (value.contains("suse") || value.contains("sles")) return "opensuse";
+        if (value.contains("aliyun") || value.contains("alibaba cloud")) return "alinux";
+        for (String id : ids) if (value.contains(id)) return id;
+        return "";
+    }
+
+    private int distroIcon(String distro) {
+        int resource = getResources().getIdentifier("distro_" + distro, "drawable", getPackageName());
+        return resource == 0 ? R.drawable.vault_host : resource;
+    }
+
+    private int distroColor(String distro, boolean imported) {
+        switch (distro) {
+            case "ubuntu": return 0xffe95420;
+            case "debian": return 0xffa81d33;
+            case "centos": return 0xff9c27b0;
+            case "rocky": return 0xff0b9b69;
+            case "fedora": return 0xff3c6eb4;
+            case "arch": return 0xff1793d1;
+            case "alpine": return 0xff0d597f;
+            case "amazon": return 0xffff9900;
+            case "opensuse": return 0xff73ba25;
+            case "redhat": return 0xffee0000;
+            case "oracle": return 0xffc74634;
+            case "kali": return 0xff0f6db3;
+            case "almalinux": return 0xff173b66;
+            case "alinux": return 0xffff6a00;
+            case "openeuler": return 0xff002fa7;
+            case "windows": return 0xff0078d4;
+            case "freebsd": return 0xffab2b28;
+            case "macos": case "linux": return 0xff333333;
+            case "cisco": return 0xff1ba0d7;
+            case "juniper": return 0xff0a6eb4;
+            case "huawei": return 0xffcf0a2c;
+            case "h3c": return 0xff333333;
+            case "hpe": return 0xff01a982;
+            case "mikrotik": return 0xff293239;
+            case "fortinet": return 0xffee3124;
+            case "paloalto": return 0xfffa582d;
+            case "zyxel": return 0xff00497a;
+            default: return imported ? 0xff008779 : 0xff2e65ab;
+        }
     }
 
     private View vaultRow(String title, String subtitle, int iconResource, int iconColor, Runnable action) {
