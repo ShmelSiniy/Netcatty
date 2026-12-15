@@ -178,7 +178,7 @@ final class GitHubSyncPanel implements AutoCloseable {
                 String stage = waitingForApproval ? "waiting for approval" : "requesting activation code";
                 android.util.Log.w("NetcattyGitHub", "Authorization failed while " + stage
                         + "; error type: " + failure.getClass().getSimpleName());
-                String message = reason + " (" + stage + "). Check the emulator network and try again.";
+                String message = reason + " (" + stage + "). Check the device network and try again.";
                 main.post(() -> {
                     if (attempt == authorizationAttempt) finish(message);
                 });

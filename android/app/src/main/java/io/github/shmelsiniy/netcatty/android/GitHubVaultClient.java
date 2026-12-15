@@ -75,7 +75,7 @@ final class GitHubVaultClient {
             JSONObject response;
             try {
                 response = oauth(TOKEN_URL, request);
-            } catch (java.net.UnknownHostException | java.net.SocketTimeoutException failure) {
+            } catch (java.net.UnknownHostException | java.net.SocketTimeoutException | java.net.SocketException failure) {
                 // Keep the device grant alive while the network recovers; cancellation
                 // interrupts the wait and the grant's expiry bounds the retries.
                 continue;
