@@ -1,0 +1,30 @@
+package io.github.shmelsiniy.netcatty.android;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.os.IBinder;
+
+/** Keeps the app process eligible to run while interactive SSH sessions are open. */
+public final class SshForegroundService extends Service {
+    private static final String CHANNEL = "ssh_sessions";
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "SSH sessions", NotificationManager.IMPORTANCE_LOW));
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification notification = new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.netcatty_icon)
+                .setContentTitle("Netcatty SSH")
+                .setContentText("SSH sessions are active")
+                .setContentIntent(open).setOngoing(true).build();
+        startForeground(41, notification);
+        return START_NOT_STICKY;
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+}

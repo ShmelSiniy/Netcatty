@@ -93,6 +93,8 @@ public final class MainActivity extends Activity {
     private String filter = "";
     private LinearLayout terminalView;
     private TextView status;
+    private TextView serverStatsView;
+    private LinearLayout statusRow;
     private EditText hostField;
     private EditText portField;
     private EditText userField;
@@ -142,15 +144,29 @@ public final class MainActivity extends Activity {
         });
         terminalTabs.addView(stopButton);
         root.addView(terminalTabs);
+        statusRow = row();
         status = label("", 12);
-        status.setPadding(dp(12), dp(4), dp(12), dp(4));
+        status.setPadding(dp(12), dp(4), dp(8), dp(4));
+        status.setSingleLine(true);
+        status.setEllipsize(TextUtils.TruncateAt.END);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        root.addView(status);
-        status.setVisibility(View.GONE);
+        statusRow.addView(status, new LinearLayout.LayoutParams(dp(190), -2));
+        HorizontalScrollView statsScroll = new HorizontalScrollView(this);
+        statsScroll.setHorizontalScrollBarEnabled(false);
+        serverStatsView = label("", 12);
+        serverStatsView.setMaxLines(1);
+        serverStatsView.setEllipsize(null);
+        serverStatsView.setTextColor(VaultStyle.text(this));
+        serverStatsView.setPadding(dp(4), dp(4), dp(12), dp(4));
+        statsScroll.addView(serverStatsView, new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+        statusRow.addView(statsScroll, new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(statusRow, new LinearLayout.LayoutParams(-1, -2));
+        statusRow.setVisibility(View.GONE);
         status.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
-                status.setVisibility(value.length() == 0 ? View.GONE : View.VISIBLE);
+                statusRow.setVisibility(value.length() == 0 ? View.GONE : View.VISIBLE);
             }
             @Override public void afterTextChanged(Editable value) {}
         });
@@ -686,7 +702,7 @@ public final class MainActivity extends Activity {
             try {
                 Profile profile = Profile.fromJson(local.getJSONObject(i));
                 int index = i;
-                addHostRow(grouped, "Hosts", profile.host, profile, query, index, false, "", null);
+                addHostRow(grouped, "Hosts", profile.host, profile, query, index, false, detectedDistro(profile), null);
             } catch (JSONException ignored) {}
         }
         JSONArray imported = desktopData.optJSONArray("profiles");
@@ -695,8 +711,11 @@ public final class MainActivity extends Activity {
             if (item == null || hiddenImportedHosts().contains(item.optString("id"))) continue;
             Profile profile = new Profile(item.optString("hostname"), item.optInt("port", 22), item.optString("username"));
             String group = item.optString("group");
+            String distro = hostDistro(item);
+            String detected = detectedDistro(profile);
+            if (!"manual".equals(item.optString("distroMode")) && !detected.isEmpty()) distro = detected;
             addHostRow(grouped, group.isEmpty() ? "PC hosts" : group,
-                    item.optString("label", profile.host), profile, query, -1, true, hostDistro(item), item.optString("id"));
+                    item.optString("label", profile.host), profile, query, -1, true, distro, item.optString("id"));
         }
         if (grouped.isEmpty()) {
             hostList.addView(label(query.isEmpty() ? "No hosts yet. Add a host or download your PC vault in Settings."
@@ -1002,6 +1021,7 @@ public final class MainActivity extends Activity {
                             keychain.selectedKey());
                     password.setText("");
                     sessions.put(item.id, item);
+                    startSshService();
                     showTerminal(item);
                     openSelectedHosts(choices, names, selected, current + 1);
                 }).show();
@@ -1105,6 +1125,10 @@ public final class MainActivity extends Activity {
         clipboard.setPrimaryClip(clip);
     }
 
+    private String detectedDistro(Profile profile) {
+        return getPreferences(MODE_PRIVATE).getString("distro_" + keyPreference(profile), "");
+    }
+
     private String keyPreference(Profile profile) {
         try {
             java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
@@ -1148,6 +1172,7 @@ public final class MainActivity extends Activity {
         passwordField.setText("");
         hideKeyboard();
         sessions.put(item.id, item);
+        startSshService();
         showTerminal(item);
     }
 
@@ -1230,6 +1255,7 @@ public final class MainActivity extends Activity {
     private void showVault() {
         hideKeyboard();
         activeSession = null;
+        serverStatsView.setText("");
         status.setText("");
         updateSessionViews();
     }
@@ -1244,6 +1270,7 @@ public final class MainActivity extends Activity {
         activeSession = item;
         lastSession = item;
         status.setText(item.message);
+        serverStatsView.setText(item.serverStats);
         updateSessionViews();
     }
 
@@ -1345,9 +1372,23 @@ public final class MainActivity extends Activity {
             split = false;
             splitPartner = null;
             status.setText(activeSession == null ? "" : activeSession.message);
+            serverStatsView.setText(activeSession == null ? "" : activeSession.serverStats);
             hideKeyboard();
         }
         updateSessionViews();
+        updateSshService();
+    }
+
+    private void startSshService() {
+        try { startForegroundService(new Intent(this, SshForegroundService.class)); }
+        catch (RuntimeException ignored) { }
+    }
+
+    private void updateSshService() {
+        boolean connected = false;
+        for (Connection item : sessions.values()) connected |= item.shellConnected && !item.ended;
+        Intent intent = new Intent(this, SshForegroundService.class);
+        if (!connected) stopService(intent);
     }
 
     private void detach(View view) {
@@ -1479,6 +1520,7 @@ public final class MainActivity extends Activity {
         final SshTerminalSession.KeySource key;
         String password;
         String message = "Preparing terminal";
+        String serverStats = "";
         LinearLayout view;
         WebView web;
         AlertDialog trustDialog;
@@ -1530,6 +1572,7 @@ public final class MainActivity extends Activity {
             if (!ownsWeb()) return;
             password = null;
             ended = true;
+            updateSshService();
             dismissTrust();
             session.close();
             destroyWeb();
@@ -1573,9 +1616,34 @@ public final class MainActivity extends Activity {
         @Override public void onStatus(String message) {
             ui.post(() -> {
                 if (!sessions.containsKey(id) || ended) return;
-                if ("Connected".equals(message)) shellConnected = true;
+                if ("Connected".equals(message)) {
+                    shellConnected = true;
+                    serverStats = "Loading server stats…";
+                    if (activeSession == this) serverStatsView.setText(serverStats);
+                    updateSshService();
+                }
                 updateStatus(shellConnected && "Connected".equals(message)
                         ? "Connected to " + profile.title() : message);
+            });
+        }
+
+        @Override public void onDistro(String value) {
+            ui.post(() -> {
+                if (!sessions.containsKey(id) || ended) return;
+                JSONObject detected = new JSONObject();
+                try { detected.put("distro", value); } catch (JSONException ignored) { return; }
+                String normalized = hostDistro(detected);
+                if (normalized.isEmpty() || normalized.equals(detectedDistro(profile))) return;
+                getPreferences(MODE_PRIVATE).edit().putString("distro_" + keyPreference(profile), normalized).apply();
+                if (page == Page.HOSTS && hostList != null) updateHostList();
+            });
+        }
+
+        @Override public void onStats(String value) {
+            ui.post(() -> {
+                if (!sessions.containsKey(id) || ended) return;
+                serverStats = value;
+                if (activeSession == this) serverStatsView.setText(serverStats);
             });
         }
 
@@ -1613,6 +1681,9 @@ public final class MainActivity extends Activity {
                 if (!sessions.containsKey(id) || ended) return;
                 password = null;
                 ended = true;
+                serverStats = "";
+                if (activeSession == this) serverStatsView.setText("");
+                updateSshService();
                 dismissTrust();
                 if (shellConnected) updateStatus("SSH session ended");
                 else refreshWorkspacePanel();

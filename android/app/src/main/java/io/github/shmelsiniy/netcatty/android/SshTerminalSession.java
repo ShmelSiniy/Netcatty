@@ -1,6 +1,7 @@
 package io.github.shmelsiniy.netcatty.android;
 
 import com.jcraft.jsch.ChannelShell;
+import com.jcraft.jsch.ChannelExec;
 import com.jcraft.jsch.HostKey;
 import com.jcraft.jsch.HostKeyRepository;
 import com.jcraft.jsch.JSch;
@@ -35,6 +36,8 @@ public final class SshTerminalSession implements AutoCloseable {
     public interface Listener {
         void onOutput(byte[] data);
         void onStatus(String status);
+        void onStats(String stats);
+        void onDistro(String distro);
         boolean confirmHost(String message);
         void onClosed();
     }
@@ -50,6 +53,7 @@ public final class SshTerminalSession implements AutoCloseable {
     private volatile ChannelShell shell;
     private volatile Thread worker;
     private volatile int[] size;
+    private final java.util.concurrent.ScheduledExecutorService stats = Executors.newSingleThreadScheduledExecutor();
 
     public SshTerminalSession(File knownHosts, Listener listener) {
         this.knownHosts = knownHosts;
@@ -114,6 +118,7 @@ public final class SshTerminalSession implements AutoCloseable {
                 input = stdin;
                 if (initial != size) queue(this::applySize);
                 listener.onStatus("Connected");
+                stats.scheduleWithFixedDelay(this::pollStats, 0, 15, java.util.concurrent.TimeUnit.SECONDS);
                 byte[] buffer = new byte[8192];
                 int count;
                 while (!closed.get() && (count = output.read(buffer)) != -1) {
@@ -126,10 +131,60 @@ public final class SshTerminalSession implements AutoCloseable {
             Arrays.fill(secret, (byte) 0);
             closed.set(true);
             writer.shutdownNow();
+            stats.shutdownNow();
             input = null;
             shell = null;
             if (session != null) session.disconnect();
             listener.onClosed();
+        }
+    }
+
+    private void pollStats() {
+        Session active = session;
+        if (closed.get() || active == null || !active.isConnected()) return;
+        ChannelExec channel = null;
+        try {
+            channel = (ChannelExec) active.openChannel("exec");
+            // Linux system-wide descriptor usage: allocated minus unused, against kernel maximum.
+            channel.setCommand("LC_ALL=C; "
+                    + "awk -F= '$1 == \"ID\" {gsub(/\"/, \"\", $2); print \"NETCATTY_OS=\" $2; exit}' /etc/os-release 2>/dev/null; "
+                    + "(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $5+$6}' /proc/stat; sleep 1; awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $5+$6}' /proc/stat) | awk 'NR==1{t=$1;i=$2} NR==2 && $1>t{printf \"CPU %.0f%%  \",100*(1-($2-i)/($1-t))}'; "
+                    + "awk '/MemTotal:/{t=$2} /MemAvailable:/{a=$2} END{if(t>0)printf \"RAM %.0f%%  \",100*(t-a)/t}' /proc/meminfo 2>/dev/null; "
+                    + "awk '{printf \"Load %s  \",$1}' /proc/loadavg 2>/dev/null; "
+                    + "df -P / 2>/dev/null | awk 'NR==2{printf \"Disk %s  \",$5}'; "
+                    + "awk '{if($3>0)printf \"FD %s/%s (%.0f%%)\\n\",$1-$2,$3,100*($1-$2)/$3}' /proc/sys/fs/file-nr 2>/dev/null");
+            channel.setInputStream(null);
+            InputStream result = channel.getInputStream();
+            channel.connect(TIMEOUT_MS);
+            java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[512];
+            long deadline = android.os.SystemClock.elapsedRealtime() + TIMEOUT_MS;
+            while (!closed.get() && data.size() < 2048) {
+                int available = result.available();
+                if (available > 0) {
+                    int count = result.read(buffer, 0, Math.min(buffer.length, available));
+                    if (count < 0) break;
+                    data.write(buffer, 0, count);
+                } else if (channel.isClosed()) {
+                    break;
+                } else if (android.os.SystemClock.elapsedRealtime() >= deadline) {
+                    throw new IOException("Statistics request timed out");
+                } else {
+                    Thread.sleep(100);
+                }
+            }
+            String value = new String(data.toByteArray(), StandardCharsets.UTF_8).trim();
+            if (value.startsWith("NETCATTY_OS=")) {
+                int end = value.indexOf('\n');
+                String distro = (end < 0 ? value.substring(12) : value.substring(12, end)).trim();
+                if (distro.matches("[A-Za-z0-9._-]{1,40}") && !closed.get()) listener.onDistro(distro);
+                value = end < 0 ? "" : value.substring(end + 1).trim();
+            }
+            if (!closed.get()) listener.onStats(value.isEmpty() ? "Server stats unavailable" : value);
+        } catch (Exception ignored) {
+            if (!closed.get()) listener.onStats("Server stats unavailable");
+        } finally {
+            if (channel != null) channel.disconnect();
         }
     }
 
@@ -170,6 +225,7 @@ public final class SshTerminalSession implements AutoCloseable {
     @Override public synchronized void close() {
         if (!closed.compareAndSet(false, true)) return;
         writer.shutdownNow();
+        stats.shutdownNow();
         if (worker != null) worker.interrupt();
         Session active = session;
         if (active != null) new Thread(active::disconnect, "ssh-close").start();
