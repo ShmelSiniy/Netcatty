@@ -223,6 +223,7 @@
     }
     return lines.join('\n').slice(-12000);
   };
+  window.netcattyFocus = () => terminal.focus();
   window.netcattyPaste = text => { terminal.paste(text); terminal.focus(); };
   window.netcattyKey = key => {
     if (composed && !handledComposition) {

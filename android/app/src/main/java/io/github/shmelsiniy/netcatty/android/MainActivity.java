@@ -1358,6 +1358,7 @@ public final class MainActivity extends Activity {
         status.setText(item.message);
         serverStatsView.setText(item.serverStats);
         updateSessionViews();
+        if (item.ready) focusTerminal(item);
     }
 
     private void changeSplit() {
@@ -1471,6 +1472,16 @@ public final class MainActivity extends Activity {
                     item == activeSession));
         }
         workspacePanel.render(items);
+    }
+
+    private void focusTerminal(Connection item) {
+        if (!item.ownsWeb() || item.ended) return;
+        item.web.requestFocus();
+        item.web.evaluateJavascript("window.netcattyFocus()", ignored -> {
+            if (activeSession != item || !item.ownsWeb() || item.ended) return;
+            InputMethodManager keyboard = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            keyboard.showSoftInput(item.web, InputMethodManager.SHOW_IMPLICIT);
+        });
     }
 
     private void hideKeyboard() {
@@ -1624,6 +1635,7 @@ public final class MainActivity extends Activity {
             ui.post(() -> {
                 if (!owner.ownsWeb() || owner.ready) return;
                 owner.ready = true;
+                if (activeSession == owner) focusTerminal(owner);
                 String password = owner.password;
                 owner.password = null;
                 Profile profile = owner.profile;
