@@ -14,9 +14,10 @@ connection if that endpoint presents a different host key.
 
 GitHub Gist, WebDAV and S3 can import the encrypted desktop Netcatty vault.
 WebDAV requires HTTPS and Basic authentication. S3 requires HTTPS, path-style
-access, a region, bucket and access keys. Imports are read-only and credentials
-are not persisted. Sync the PC first, then download on Android using the same
-sync passphrase. Google Drive is hidden in this branch.
+access, a region, bucket and access keys. Imports are read-only. GitHub
+authorization is stored encrypted on the device; WebDAV and S3 credentials are
+kept for the current app session. Sync the PC first, then download on Android
+using the same sync passphrase. Google Drive is hidden in this branch.
 These imports include direct SSH profiles, plain-text snippets, and supported terminal settings. The Android app
 does not sync running terminals, execute desktop scripts, download saved
 passwords or private keys, or provide desktop features such as SFTP and plugins.
@@ -29,17 +30,39 @@ Android protects imported keys with AndroidKeyStore. Key selection applies to
 that connection and keys stay on the device.
 
 Open more hosts from **Vaults** while terminals are running. Switch via the
-tabs or **Workspaces**. The app keeps up to four sessions open. With two or more
-sessions, use **Split** to select a second panel. The layout stacks panels on
-narrow screens and places them side by side on wide screens.
+tabs or **Sessions**. The app keeps up to four sessions open. With two or more
+sessions, use **Split** to choose a second terminal. Use the layout button to
+place the panels side by side or one above the other, and drag the divider to
+resize them. The AI panel has its own layout button and resizable divider.
+
+A long press in a terminal selects text. Drag the handles to adjust the
+selection and use **Copy** or **Paste** in the floating menu. Terminal shortcuts
+include a keyboard button at the left of the shortcut bar.
+
+The app shows Linux server statistics, including CPU, RAM, load, disk usage and
+system-wide file descriptors. It detects the Linux distribution after connecting
+and uses the detected icon unless a manual icon was selected on the PC. A
+foreground service helps keep active SSH sessions running in the background;
+connections can still end if the app is destroyed or the network is lost.
 
 ## AI provider
 
-Open **Settings → AI providers**, enter an OpenAI-compatible HTTPS base URL,
-the model ID, and an API key if required. Test the connection or save the settings
-for manual chat in **Catty**. The app stores the provider settings encrypted on
-the device. Only chat messages you submit are sent to the configured endpoint.
-Catty does not read terminal content or run commands.
+Open **Settings → AI providers**, choose the OpenAI-compatible or Anthropic
+Messages API format, and enter the HTTPS base URL, model ID and API key. Test or
+save the settings, then open the **AI** tab for chat. Settings are encrypted on
+the device. The provider receives your messages and up to ten previous exchanges.
+
+Use **AI** in an SSH terminal to open or close the chat panel. Select **Include
+visible output from …** to include the active terminal's visible output in the
+next request. This output is sent to the configured provider and can contain
+sensitive information. For shell commands returned in fenced code blocks, **Review
+command** opens an editor. The command can be inserted into the same active
+session, then run by pressing Enter. Insertion is limited to single-line commands
+without control characters.
+
+AI settings also offer **Codex** and **Claude Code** buttons that insert their
+commands into the connected SSH terminal. These agents must already be installed
+and authenticated on the server. Review the command and press Enter to run it.
 
 ## Appearance
 
@@ -80,8 +103,9 @@ matching OAuth registration and cannot install over the existing package.
 3. Tap **Download from GitHub** and enter the PC sync passphrase. The download
    updates the imported hosts, snippets and terminal settings on Android.
 
-GitHub Gist supports downloads to Android. The GitHub token stays in memory
-for the current app session. If browser authorization is unavailable, choose
+GitHub Gist supports downloads to Android. The GitHub token is stored encrypted
+on the device and restored after restarting the app. **Disconnect GitHub**
+removes the stored authorization. If browser authorization is unavailable, choose
 **Use GitHub access token** and enter a classic personal access token with the
 `gist` scope. Builds use the desktop app's public OAuth client ID by default.
 To use another GitHub OAuth app, enable its Device Flow and set

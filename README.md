@@ -20,6 +20,9 @@
   🔥 Built-in AI Agent · 🧩 Plugin System · Split terminals · Vault views · SFTP workflows · Custom themes — all in one.
 </p>
 
+> Android companion app in this fork: [Android documentation](android/README.md) ·
+> [Latest Android APK](https://github.com/ShmelSiniy/Netcatty/releases/latest).
+
 <p align="center">
   <a href="https://github.com/binaricat/Netcatty/releases/latest"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/binaricat/Netcatty?style=for-the-badge&logo=github&label=Release"></a>
   &nbsp;
