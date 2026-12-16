@@ -209,7 +209,53 @@ public final class MainActivity extends Activity {
         terminalView.setBackgroundColor(TERMINAL_BACKGROUND);
         terminalStack.addView(terminalView, new LinearLayout.LayoutParams(-1, 0, 1));
         keychain = new SshKeychain(this);
-        aiPanel = new AiPanel(this, this::insertAgentCommand);
+        aiPanel = new AiPanel(this, this::insertAgentCommand, new AiPanel.TerminalContext() {
+            @Override public void capture(java.util.function.BiConsumer<String, String> callback) {
+                Connection item = activeSession;
+                if (item == null || !item.ownsWeb() || !item.ready || item.ended || !item.shellConnected) {
+                    callback.accept(null, null);
+                    return;
+                }
+                item.web.evaluateJavascript("window.netcattyAiContext()", value -> {
+                    if (activeSession != item || !item.ownsWeb() || item.ended || value == null || "null".equals(value)) {
+                        callback.accept(null, null);
+                        return;
+                    }
+                    try {
+                        String output = new JSONArray("[" + value + "]").getString(0);
+                        callback.accept(item.id, output);
+                    } catch (JSONException failure) { callback.accept(null, null); }
+                });
+            }
+            @Override public void run(String sessionId, String command) {
+                Connection item = sessions.get(sessionId);
+                if (item == null || activeSession != item || item.ended || !item.shellConnected || !item.ownsWeb()) {
+                    new AlertDialog.Builder(MainActivity.this).setMessage("The original SSH session is no longer active.")
+                            .setPositiveButton("OK", null).show();
+                    return;
+                }
+                EditText edit = new EditText(MainActivity.this);
+                edit.setText(command);
+                edit.setTypeface(Typeface.MONOSPACE);
+                edit.setSaveEnabled(false);
+                new AlertDialog.Builder(MainActivity.this).setTitle("Review command for " + item.title())
+                        .setMessage("Insert into the terminal, then press Enter to run.")
+                        .setView(edit).setNegativeButton("Cancel", null)
+                        .setPositiveButton("Insert", (dialog, which) -> {
+                            if (activeSession != item || !item.ownsWeb() || item.ended || !item.shellConnected) return;
+                            String text = edit.getText().toString();
+                            if (text.isEmpty() || text.length() > 4000 || text.matches("(?s).*[\\x00-\\x1f\\x7f].*")) {
+                                android.widget.Toast.makeText(MainActivity.this,
+                                        "Only single-line commands without control characters can be inserted.",
+                                        android.widget.Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            {
+                                item.web.evaluateJavascript("window.netcattyPaste(" + JSONObject.quote(text) + ")", null);
+                            }
+                        }).show();
+            }
+        });
         workspacePanel = new WorkspacePanel(this, new WorkspacePanel.Listener() {
             @Override public void onOpen(String id) { showSession(sessions.get(id)); }
             @Override public void onClose(String id) {
@@ -1293,6 +1339,7 @@ public final class MainActivity extends Activity {
         if (aiOpen) { aiOpen = false; detach(aiPanel.getView()); renderWorkspace(); }
         hideKeyboard();
         activeSession = null;
+        aiPanel.setTerminalTitle(null);
         serverStatsView.setText("");
         status.setText("");
         updateSessionViews();
@@ -1306,6 +1353,7 @@ public final class MainActivity extends Activity {
             split = splitPartner != null;
         }
         activeSession = item;
+        aiPanel.setTerminalTitle(item.title());
         lastSession = item;
         status.setText(item.message);
         serverStatsView.setText(item.serverStats);
@@ -1443,6 +1491,7 @@ public final class MainActivity extends Activity {
                     ? splitPartner : sessions.isEmpty() ? null : sessions.values().iterator().next();
             split = false;
             splitPartner = null;
+            aiPanel.setTerminalTitle(activeSession == null ? null : activeSession.title());
             status.setText(activeSession == null ? "" : activeSession.message);
             serverStatsView.setText(activeSession == null ? "" : activeSession.serverStats);
             hideKeyboard();

@@ -213,6 +213,16 @@
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     terminal.write(bytes, scheduleAddressRefresh);
   };
+  window.netcattyAiContext = () => {
+    const buffer = terminal.buffer.active;
+    const lines = [];
+    const end = Math.min(buffer.length, buffer.viewportY + terminal.rows);
+    for (let i = buffer.viewportY; i < end; i++) {
+      const line = buffer.getLine(i);
+      if (line) lines.push(line.translateToString(true));
+    }
+    return lines.join('\n').slice(-12000);
+  };
   window.netcattyPaste = text => { terminal.paste(text); terminal.focus(); };
   window.netcattyKey = key => {
     if (composed && !handledComposition) {
