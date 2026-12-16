@@ -37,3 +37,50 @@ body { display: flex; flex-direction: column; font-family: system-ui, sans-serif
 .keys button[aria-pressed="true"] { background: #264f78; color: #ffffff; }
 .keys button:active { background: #30363d; color: #f0f6fc; }
 .keys button:focus-visible { outline: 2px solid #58a6ff; outline-offset: -2px; }
+#terminal { position: relative; }
+.terminal-selection { position: absolute; inset: 0; pointer-events: none; z-index: 20; }
+.terminal-selection [hidden] { display: none; }
+.terminal-selection-handle {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  touch-action: none;
+  pointer-events: auto;
+}
+.terminal-selection-handle.start { transform: translateX(-100%); }
+.terminal-selection-handle::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 0 0 50% 50%;
+  background: #79c0ff;
+  box-shadow: 0 0 0 1px #0d1117;
+}
+.terminal-selection-handle.start::before { left: auto; right: 0; }
+.terminal-selection-menu {
+  position: absolute;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid #465e79;
+  border-radius: 8px;
+  background: #161b22;
+  box-shadow: 0 2px 8px #0008;
+  pointer-events: auto;
+  z-index: 1;
+}
+.terminal-selection-menu button {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: #e6edf3;
+  font: 500 13px system-ui, sans-serif;
+}
+.terminal-selection-menu button:disabled { opacity: .4; }

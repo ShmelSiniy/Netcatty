@@ -1202,19 +1202,6 @@ public final class MainActivity extends Activity {
         };
         item.web = web;
         web.setBackgroundColor(TERMINAL_BACKGROUND);
-        web.setOnLongClickListener(view -> {
-            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (!clipboard.hasPrimaryClip()) return false;
-            ClipData clip = clipboard.getPrimaryClip();
-            if (clip == null || clip.getItemCount() == 0) return false;
-            new AlertDialog.Builder(this).setItems(new String[] {"Paste"}, (dialog, choice) -> {
-                CharSequence text = clip.getItemAt(0).coerceToText(this);
-                if (text != null && item.ownsWeb() && item.ready && !item.ended) {
-                    web.evaluateJavascript("window.netcattyPaste(" + JSONObject.quote(text.toString()) + ")", null);
-                }
-            }).show();
-            return true;
-        });
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
@@ -1475,6 +1462,27 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public String snippets() {
             JSONArray snippets = desktopData.optJSONArray("snippets");
             return snippets == null ? "[]" : snippets.toString();
+        }
+
+        @JavascriptInterface public void copyText(String text) {
+            ui.post(() -> {
+                if (!owner.ownsWeb() || !owner.web.isShown() || text.isEmpty()) return;
+                getSystemService(ClipboardManager.class).setPrimaryClip(
+                        ClipData.newPlainText("Terminal", text));
+            });
+        }
+
+        @JavascriptInterface public void pasteText() {
+            ui.post(() -> {
+                if (!owner.ownsWeb() || !owner.web.isShown() || !owner.ready || owner.ended) return;
+                ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();
+                if (clip == null || clip.getItemCount() == 0) return;
+                CharSequence text = clip.getItemAt(0).coerceToText(MainActivity.this);
+                if (text != null) {
+                    owner.web.evaluateJavascript("window.netcattyPaste("
+                            + JSONObject.quote(text.toString()) + ")", null);
+                }
+            });
         }
 
         @JavascriptInterface public void ready() {
