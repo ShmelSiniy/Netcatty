@@ -38,6 +38,10 @@ final class SyncedDataStore {
         this(context, "synced-data.bin", "netcatty.synced-data.v1");
     }
 
+    static SyncedDataStore forGitHub(Context context) {
+        return new SyncedDataStore(context, "github-auth.bin", "netcatty.github-auth.v1");
+    }
+
     static SyncedDataStore forAi(Context context) {
         return new SyncedDataStore(context, "ai-provider.bin", "netcatty.ai-provider.v1");
     }

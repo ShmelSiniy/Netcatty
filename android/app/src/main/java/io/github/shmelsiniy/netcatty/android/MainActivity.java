@@ -92,6 +92,12 @@ public final class MainActivity extends Activity {
     private boolean wideLayoutOnScreen;
     private String filter = "";
     private LinearLayout terminalView;
+    private LinearLayout terminalStack;
+    private LinearLayout terminalAi;
+    private View aiDivider;
+    private Button aiToggle;
+    private boolean aiOpen;
+    private float aiWeight = 0.4f;
     private TextView status;
     private TextView serverStatsView;
     private LinearLayout statusRow;
@@ -135,6 +141,8 @@ public final class MainActivity extends Activity {
         sessionTabs = row();
         tabScroll.addView(sessionTabs);
         terminalTabs.addView(tabScroll, new LinearLayout.LayoutParams(0, -2, 1));
+        aiToggle = button("AI", this::toggleTerminalAi);
+        terminalTabs.addView(aiToggle);
         snippetsButton = button("Snippets", this::showTerminalSnippets);
         terminalTabs.addView(snippetsButton);
         splitButton = button("Split", this::changeSplit);
@@ -172,11 +180,36 @@ public final class MainActivity extends Activity {
         });
         workspace = row();
         root.addView(workspace, new LinearLayout.LayoutParams(-1, 0, 1));
+        terminalStack = column();
+        root.addView(terminalStack, new LinearLayout.LayoutParams(-1, 0, 1));
+        terminalAi = column();
+        terminalStack.addView(terminalAi, new LinearLayout.LayoutParams(-1, 0, aiWeight));
+        aiDivider = new View(this);
+        aiDivider.setBackgroundColor(0xff506881);
+        aiDivider.setContentDescription("Drag to resize AI");
+        terminalStack.addView(aiDivider, new LinearLayout.LayoutParams(-1, dp(12)));
+        aiDivider.setOnTouchListener((view, event) -> {
+            switch (event.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN: return true;
+                case android.view.MotionEvent.ACTION_MOVE:
+                    int[] location = new int[2];
+                    terminalStack.getLocationOnScreen(location);
+                    int height = terminalStack.getHeight() - aiDivider.getHeight();
+                    if (height > 0) {
+                        aiWeight = Math.max(0.2f, Math.min(0.8f, (event.getRawY() - location[1]) / height));
+                        updateAiSplit();
+                    }
+                    return true;
+                case android.view.MotionEvent.ACTION_UP: view.performClick(); return true;
+                case android.view.MotionEvent.ACTION_CANCEL: return true;
+                default: return false;
+            }
+        });
         terminalView = row();
         terminalView.setBackgroundColor(TERMINAL_BACKGROUND);
-        root.addView(terminalView, new LinearLayout.LayoutParams(-1, 0, 1));
+        terminalStack.addView(terminalView, new LinearLayout.LayoutParams(-1, 0, 1));
         keychain = new SshKeychain(this);
-        aiPanel = new AiPanel(this);
+        aiPanel = new AiPanel(this, this::insertAgentCommand);
         workspacePanel = new WorkspacePanel(this, new WorkspacePanel.Listener() {
             @Override public void onOpen(String id) { showSession(sessions.get(id)); }
             @Override public void onClose(String id) {
@@ -501,7 +534,7 @@ public final class MainActivity extends Activity {
         detach(githubPanel.getView());
         detach(webdavPanel.getView());
         detach(s3Panel.getView());
-        detach(aiPanel.getView());
+        if (!aiOpen) detach(aiPanel.getView());
         detach(workspacePanel.getView());
         workspace.removeAllViews();
         hostList = null;
@@ -514,14 +547,7 @@ public final class MainActivity extends Activity {
         if (wide) {
             workspace.addView(navigation, new LinearLayout.LayoutParams(dp(160), -1));
         } else {
-            LinearLayout mobileNavigation = row();
-            mobileNavigation.setGravity(Gravity.CENTER_VERTICAL);
-            HorizontalScrollView navigationScroll = new HorizontalScrollView(this);
-            navigationScroll.setHorizontalScrollBarEnabled(false);
-            navigationScroll.addView(navigation);
-            mobileNavigation.addView(navigationScroll, new LinearLayout.LayoutParams(0, -2, 1));
-            navigate(mobileNavigation, "Settings", Page.SETTINGS, R.drawable.vault_settings, false);
-            workspace.addView(mobileNavigation, new LinearLayout.LayoutParams(-1, -2));
+            workspace.addView(navigation, new LinearLayout.LayoutParams(-1, -2));
         }
         if (wide) {
             LinearLayout brand = row();
@@ -539,9 +565,9 @@ public final class MainActivity extends Activity {
         navigate(navigation, "Keychain", Page.KEYCHAIN, R.drawable.vault_key, wide);
         navigate(navigation, "Snippets", Page.SNIPPETS, R.drawable.vault_snippet, wide);
         navigate(navigation, "Sessions", Page.WORKSPACES, R.drawable.vault_host, wide);
-        navigate(navigation, "Catty", Page.CATTY, R.drawable.vault_snippet, wide);
+        navigate(navigation, "AI", Page.CATTY, R.drawable.vault_snippet, wide);
         if (wide) navigation.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
-        if (wide) navigate(navigation, "Settings", Page.SETTINGS, R.drawable.vault_settings, true);
+        navigate(navigation, "Settings", Page.SETTINGS, R.drawable.vault_gear, wide);
 
         pageBody = column();
         pageBody.setBackground(VaultStyle.glass(this, true));
@@ -582,9 +608,11 @@ public final class MainActivity extends Activity {
             pageBody.addView(workspacePanel.getView(), new LinearLayout.LayoutParams(-1, -1));
             refreshWorkspacePanel();
         } else if (page == Page.CATTY || page == Page.AI_SETTINGS) {
-            pageBody.addView(aiPanel.getView(), new LinearLayout.LayoutParams(-1, -1));
-            if (page == Page.AI_SETTINGS) aiPanel.showSettings();
-            else aiPanel.showChat();
+            if (!aiOpen) {
+                pageBody.addView(aiPanel.getView(), new LinearLayout.LayoutParams(-1, -1));
+                if (page == Page.AI_SETTINGS) aiPanel.showSettings();
+                else aiPanel.showChat();
+            }
         } else if (page == Page.SNIPPETS) {
             renderSnippets();
         } else if (editing && !wide) {
@@ -615,6 +643,17 @@ public final class MainActivity extends Activity {
             renderWorkspace();
         });
         item.setGravity(Gravity.CENTER_VERTICAL | (wide ? Gravity.START : Gravity.CENTER_HORIZONTAL));
+        if (!wide) {
+            item.setMinWidth(0);
+            item.setMinimumWidth(0);
+            item.setPadding(0, 0, 0, 0);
+            item.setTextSize(12);
+            item.setSingleLine(true);
+            if (destination == Page.SETTINGS) {
+                item.setText("");
+                item.setContentDescription("Settings");
+            }
+        }
         if (wide) {
             android.graphics.drawable.Drawable drawable = getDrawable(icon).mutate();
             drawable.setTint(VaultStyle.text(this));
@@ -623,12 +662,23 @@ public final class MainActivity extends Activity {
             item.setCompoundDrawablePadding(dp(8));
         }
         boolean selected = page == destination || (destination == Page.SETTINGS && page == Page.AI_SETTINGS);
-        item.setBackground(selected ? VaultStyle.glass(this, false)
-                : VaultStyle.background(this, android.graphics.Color.TRANSPARENT, 0, 14));
+        android.graphics.drawable.Drawable background = selected ? VaultStyle.glass(this, false)
+                : VaultStyle.background(this, android.graphics.Color.TRANSPARENT, 0, 14);
+        if (!wide && destination == Page.SETTINGS) {
+            android.graphics.drawable.Drawable gear = getDrawable(icon).mutate();
+            gear.setTint(VaultStyle.text(this));
+            android.graphics.drawable.LayerDrawable layers = new android.graphics.drawable.LayerDrawable(
+                    new android.graphics.drawable.Drawable[]{background, gear});
+            layers.setLayerGravity(1, Gravity.CENTER);
+            layers.setLayerSize(1, dp(20), dp(20));
+            background = layers;
+        }
+        item.setBackground(background);
         item.setSelected(selected);
         LinearLayout.LayoutParams size = wide ? new LinearLayout.LayoutParams(-1, dp(48))
-                : new LinearLayout.LayoutParams(-2, dp(48));
-        size.setMargins(dp(2), dp(1), dp(2), dp(1));
+                : destination == Page.SETTINGS ? new LinearLayout.LayoutParams(dp(42), dp(48))
+                : new LinearLayout.LayoutParams(0, dp(48), destination == Page.CATTY ? 0.6f : 1f);
+        size.setMargins(dp(1), dp(1), dp(1), dp(1));
         navigation.addView(item, size);
     }
 
@@ -1240,6 +1290,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showVault() {
+        if (aiOpen) { aiOpen = false; detach(aiPanel.getView()); renderWorkspace(); }
         hideKeyboard();
         activeSession = null;
         serverStatsView.setText("");
@@ -1291,6 +1342,39 @@ public final class MainActivity extends Activity {
         updateSessionViews();
     }
 
+    private void insertAgentCommand(String command) {
+        Connection item = activeSession != null ? activeSession : lastSession;
+        if (item == null || !item.ownsWeb() || !item.ready || item.ended || !item.shellConnected) {
+            new AlertDialog.Builder(this).setMessage("Open an SSH terminal before starting an agent.")
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        showSession(item);
+        item.web.evaluateJavascript("window.netcattyPaste(" + JSONObject.quote(command) + ")", null);
+    }
+
+    private void toggleTerminalAi() {
+        aiOpen = !aiOpen;
+        if (aiOpen) {
+            detach(aiPanel.getView());
+            terminalAi.addView(aiPanel.getView(), new LinearLayout.LayoutParams(-1, -1));
+            aiPanel.showChat();
+        } else {
+            detach(aiPanel.getView());
+            renderWorkspace();
+        }
+        updateAiSplit();
+    }
+
+    private void updateAiSplit() {
+        boolean visible = aiOpen && activeSession != null;
+        terminalAi.setVisibility(visible ? View.VISIBLE : View.GONE);
+        aiDivider.setVisibility(visible ? View.VISIBLE : View.GONE);
+        terminalAi.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, aiWeight));
+        terminalView.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, visible ? 1f - aiWeight : 1f));
+        aiToggle.setText(visible ? "Hide AI" : "AI");
+    }
+
     private void updateSessionViews() {
         boolean showing = activeSession != null;
         boolean canSplit = sessions.size() > 1;
@@ -1300,7 +1384,8 @@ public final class MainActivity extends Activity {
         }
         terminalTabs.setVisibility(showing ? View.VISIBLE : View.GONE);
         workspace.setVisibility(showing ? View.GONE : View.VISIBLE);
-        terminalView.setVisibility(showing ? View.VISIBLE : View.GONE);
+        terminalStack.setVisibility(showing ? View.VISIBLE : View.GONE);
+        updateAiSplit();
         snippetsButton.setVisibility(showing ? View.VISIBLE : View.GONE);
         stopButton.setVisibility(showing && !split ? View.VISIBLE : View.GONE);
         splitButton.setVisibility(showing && canSplit ? View.VISIBLE : View.GONE);
@@ -1362,6 +1447,7 @@ public final class MainActivity extends Activity {
             serverStatsView.setText(activeSession == null ? "" : activeSession.serverStats);
             hideKeyboard();
         }
+        if (activeSession == null && aiOpen) { aiOpen = false; detach(aiPanel.getView()); renderWorkspace(); }
         updateSessionViews();
         updateSshService();
     }

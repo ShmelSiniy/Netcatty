@@ -36,27 +36,38 @@ final class AiPanel implements AutoCloseable {
     private final ScrollView settings, history;
     private final EditText url, model, key, prompt;
     private final Button test, save, send, clear;
+    private final android.widget.Spinner apiFormat;
     private final TextView provider, status, feedback;
     private final List<JSONObject> conversation = new ArrayList<>();
     private AiClient saved;
     private boolean closed;
 
-    AiPanel(Activity activity) {
+    AiPanel(Activity activity, java.util.function.Consumer<String> insertAgent) {
         this.activity = activity;
         storage = SyncedDataStore.forAi(activity);
         view = column();
         view.setBackground(background(activity, VaultStyle.surface(activity), VaultStyle.border(activity), 12));
         int pad = dp(activity, 12);
         view.setPadding(pad, pad, pad, pad);
-        view.addView(actions(button(activity, "✦  Catty", this::showChat, false),
+        view.addView(actions(button(activity, "✦  AI", this::showChat, false),
                 button(activity, "AI settings", this::showSettings, false)));
 
         settings = new ScrollView(activity);
         LinearLayout form = column();
         settings.addView(form);
         view.addView(settings, flexible());
+        form.addView(label("Terminal agents", 17, true));
+        form.addView(label("Insert an agent command into the last connected SSH terminal. Review it and press Enter to start. Install and sign in to the agent on the server first.", 13, false));
+        form.addView(actions(button(activity, "Codex", () -> insertAgent.accept("codex"), false),
+                button(activity, "Claude Code", () -> insertAgent.accept("claude"), false)));
         form.addView(label("AI providers", 17, true));
-        form.addView(label("OpenAI compatible", 14, true));
+        form.addView(label("API format", 14, true));
+        apiFormat = new android.widget.Spinner(activity);
+        android.widget.ArrayAdapter<String> formats = new android.widget.ArrayAdapter<>(activity,
+                android.R.layout.simple_spinner_item, new String[]{"OpenAI compatible", "Anthropic Messages"});
+        formats.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        apiFormat.setAdapter(formats);
+        form.addView(apiFormat);
         form.addView(label("Use a trusted HTTPS provider. Settings are encrypted on this device.", 13, false));
         url = field(form, "Base URL", "https://api.openai.com/v1", InputType.TYPE_TEXT_VARIATION_URI, 2048);
         model = field(form, "Model ID", "gpt-4o-mini", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 200);
@@ -81,13 +92,14 @@ final class AiPanel implements AutoCloseable {
         status = label("", 13, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         chat.addView(status);
-        prompt = field(chat, null, "Ask Catty…", InputType.TYPE_TEXT_FLAG_MULTI_LINE, 16000);
+        prompt = field(chat, null, "Ask AI…", InputType.TYPE_TEXT_FLAG_MULTI_LINE, 16000);
         prompt.setMaxLines(4);
         clear = button(activity, "New chat", this::resetChat, false);
         send = button(activity, "Send", () -> request(false), true);
         chat.addView(actions(clear, send));
 
         JSONObject data = storage.load();
+        apiFormat.setSelection("anthropic".equals(data.optString("format")) ? 1 : 0);
         url.setText(data.optString("url", "https://api.openai.com/v1"));
         model.setText(data.optString("model", "gpt-4o-mini"));
         key.setText(data.optString("key", ""));
@@ -129,7 +141,8 @@ final class AiPanel implements AutoCloseable {
     }
 
     private AiClient readFields() {
-        return new AiClient(url.getText().toString(), model.getText().toString(), key.getText().toString());
+        return new AiClient(url.getText().toString(), model.getText().toString(), key.getText().toString(),
+                apiFormat.getSelectedItemPosition() == 1 ? "anthropic" : "openai");
     }
 
     private void saveSettings() {
@@ -150,7 +163,7 @@ final class AiPanel implements AutoCloseable {
     private void resetChat() {
         conversation.clear();
         messages.removeAllViews();
-        messages.addView(label("Catty shares your last 10 exchanges with this provider and has no terminal access.", 14, false));
+        messages.addView(label("AI shares your last 10 exchanges with this provider and has no terminal access.", 14, false));
         provider.setText(saved == null ? "" : saved.model + "  ·  " + saved.baseUrl);
         status.setText("");
         prompt.setText("");
@@ -172,7 +185,7 @@ final class AiPanel implements AutoCloseable {
             JSONObject user = AiClient.message("user", question);
             input.put(user);
             busy(true);
-            progress.setText(testing ? "Testing connection…" : "Waiting for Catty…");
+            progress.setText(testing ? "Testing connection…" : "Waiting for AI…");
             worker.execute(() -> {
                 try {
                     String reply = client.reply(input);
@@ -202,9 +215,7 @@ final class AiPanel implements AutoCloseable {
                         history.post(() -> history.scrollTo(0, bubble.getTop()));
                     });
                 } catch (Exception failure) {
-                    String error = failure instanceof AiClient.ProviderError ? failure.getMessage()
-                            : failure instanceof JSONException ? "Expected an OpenAI chat completions response."
-                            : "Could not reach the provider. Check the URL and network.";
+                    String error = connectionError(failure);
                     activity.runOnUiThread(() -> {
                         if (closed) return;
                         busy(false);
@@ -219,8 +230,20 @@ final class AiPanel implements AutoCloseable {
         }
     }
 
+    private static String connectionError(Exception failure) {
+        if (failure instanceof AiClient.ProviderError) return failure.getMessage();
+        if (failure instanceof JSONException) return "Unexpected response format from the AI provider.";
+        if (failure instanceof java.net.UnknownHostException) return "Could not find the provider. Check DNS and the base URL.";
+        if (failure instanceof java.net.SocketTimeoutException) return "The provider timed out. Check the network and try again.";
+        if (failure instanceof javax.net.ssl.SSLException) return "Secure connection failed. Check the device date, network and certificates.";
+        if (failure instanceof java.net.ConnectException) return "Could not connect to the provider. Check the network and base URL.";
+        if (failure instanceof java.net.SocketException) return "The network connection was interrupted. Check the device network and try again.";
+        if (failure instanceof java.io.IOException) return "Network error (" + failure.getClass().getSimpleName() + "). Check the device network and try again.";
+        return "Unable to process the provider response (" + failure.getClass().getSimpleName() + ").";
+    }
+
     private void busy(boolean busy) {
-        for (View control : new View[]{url, model, key, save, test, clear, send, prompt}) {
+        for (View control : new View[]{url, model, key, apiFormat, save, test, clear, send, prompt}) {
             control.setEnabled(!busy);
         }
     }

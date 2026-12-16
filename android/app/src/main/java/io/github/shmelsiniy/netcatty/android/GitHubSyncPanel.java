@@ -48,6 +48,7 @@ final class GitHubSyncPanel implements AutoCloseable {
     private final Button download;
     private final Button disconnect;
     private String token;
+    private final SyncedDataStore tokenStore;
     private Future<?> running;
     private int authorizationAttempt;
     private AlertDialog dialog;
@@ -69,18 +70,34 @@ final class GitHubSyncPanel implements AutoCloseable {
         view.addView(title);
         status = new TextView(activity);
         status.setTextColor(VaultStyle.muted(activity));
-        status.setText("Download the encrypted vault synced by Netcatty on your PC.");
+        tokenStore = SyncedDataStore.forGitHub(activity);
+        token = tokenStore.load().optString("token", "");
+        if (token.isEmpty()) token = null;
+        status.setText(token == null ? "Download the encrypted vault synced by Netcatty on your PC." : "GitHub connected on this device.");
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         view.addView(status);
         connect = addButton("Connect GitHub", this::connect, true);
         useToken = addButton("Use GitHub access token", this::configureToken, false);
         download = addButton("Download from GitHub", this::requestPassphrase, false);
         disconnect = addButton("Disconnect GitHub", () -> {
+            if (!storeToken(null)) return;
             token = null;
             status.setText("Disconnected from GitHub.");
             updateButtons();
         }, false);
         updateButtons();
+    }
+
+    private boolean storeToken(String value) {
+        try {
+            org.json.JSONObject data = new org.json.JSONObject();
+            if (value != null) data.put("token", value);
+            tokenStore.save(data);
+            return true;
+        } catch (Exception failure) {
+            status.setText("Could not save GitHub authorization on this device.");
+            return false;
+        }
     }
 
     View getView() { return view; }
@@ -91,7 +108,7 @@ final class GitHubSyncPanel implements AutoCloseable {
 
     void restoreToken(String value) {
         token = value;
-        if (token != null) status.setText("GitHub connected for this app session.");
+        if (token != null) status.setText("GitHub connected on this device.");
         updateButtons();
     }
 
@@ -137,8 +154,9 @@ final class GitHubSyncPanel implements AutoCloseable {
                         status.setText("Enter a valid GitHub access token.");
                         return;
                     }
+                    if (!storeToken(candidate)) return;
                     token = candidate;
-                    status.setText("Access token set for this app session. Download to verify access.");
+                    status.setText("Access token saved on this device. Download to verify access.");
                     updateButtons();
                 });
     }
@@ -158,8 +176,9 @@ final class GitHubSyncPanel implements AutoCloseable {
                 String accessToken = GitHubVaultClient.awaitToken(clientId, grant);
                 main.post(() -> {
                     if (!closed && attempt == authorizationAttempt) {
+                        if (!storeToken(accessToken)) { finish("Could not save GitHub authorization on this device."); return; }
                         token = accessToken;
-                        finish("GitHub connected for this app session.");
+                        finish("GitHub connected on this device.");
                         notifyConnected();
                     }
                 });
@@ -275,7 +294,7 @@ final class GitHubSyncPanel implements AutoCloseable {
                 main.post(() -> finish(message));
             } catch (GitHubVaultClient.Failure failure) {
                 main.post(() -> {
-                    if (failure.unauthorized) token = null;
+                    if (failure.unauthorized && accessToken.equals(token) && storeToken(null)) token = null;
                     finish(failure.getMessage());
                 });
             } catch (GeneralSecurityException | JSONException failure) {
