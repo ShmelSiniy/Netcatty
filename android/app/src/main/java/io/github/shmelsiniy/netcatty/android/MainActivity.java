@@ -98,6 +98,12 @@ public final class MainActivity extends Activity {
     private Button aiToggle;
     private boolean aiOpen;
     private float aiWeight = 0.4f;
+    private float terminalsWeight = 0.5f;
+    private boolean aiSideBySide;
+    private boolean terminalsSideBySide;
+    private View terminalsDivider;
+    private Button aiLayoutButton;
+    private Button terminalLayoutButton;
     private TextView status;
     private TextView serverStatsView;
     private LinearLayout statusRow;
@@ -128,6 +134,9 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        aiSideBySide = landscape;
+        terminalsSideBySide = landscape;
         if (state != null && state.getBoolean(SHOW_SETTINGS)) page = Page.SETTINGS;
         root = column();
         root.setBackgroundColor(VaultStyle.backgroundColor(this));
@@ -143,10 +152,22 @@ public final class MainActivity extends Activity {
         terminalTabs.addView(tabScroll, new LinearLayout.LayoutParams(0, -2, 1));
         aiToggle = button("AI", this::toggleTerminalAi);
         terminalTabs.addView(aiToggle);
+        aiLayoutButton = button("⇄", () -> { aiSideBySide = !aiSideBySide; updateAiSplit(); });
+        aiLayoutButton.setContentDescription("Change AI split direction");
+        aiLayoutButton.setMinWidth(0);
+        aiLayoutButton.setMinimumWidth(dp(40));
+        aiLayoutButton.setPadding(dp(6), 0, dp(6), 0);
+        terminalTabs.addView(aiLayoutButton);
         snippetsButton = button("Snippets", this::showTerminalSnippets);
         terminalTabs.addView(snippetsButton);
         splitButton = button("Split", this::changeSplit);
         terminalTabs.addView(splitButton);
+        terminalLayoutButton = button("⇄", () -> { terminalsSideBySide = !terminalsSideBySide; updateSessionViews(); });
+        terminalLayoutButton.setContentDescription("Change terminal split direction");
+        terminalLayoutButton.setMinWidth(0);
+        terminalLayoutButton.setMinimumWidth(dp(40));
+        terminalLayoutButton.setPadding(dp(6), 0, dp(6), 0);
+        terminalTabs.addView(terminalLayoutButton);
         stopButton = button("Close", () -> {
             if (activeSession != null) closeSession(activeSession);
         });
@@ -194,9 +215,11 @@ public final class MainActivity extends Activity {
                 case android.view.MotionEvent.ACTION_MOVE:
                     int[] location = new int[2];
                     terminalStack.getLocationOnScreen(location);
-                    int height = terminalStack.getHeight() - aiDivider.getHeight();
-                    if (height > 0) {
-                        aiWeight = Math.max(0.2f, Math.min(0.8f, (event.getRawY() - location[1]) / height));
+                    int extent = aiSideBySide ? terminalStack.getWidth() - aiDivider.getWidth()
+                            : terminalStack.getHeight() - aiDivider.getHeight();
+                    float position = aiSideBySide ? event.getRawX() - location[0] : event.getRawY() - location[1];
+                    if (extent > 0) {
+                        aiWeight = Math.max(0.2f, Math.min(0.8f, position / extent));
                         updateAiSplit();
                     }
                     return true;
@@ -208,6 +231,28 @@ public final class MainActivity extends Activity {
         terminalView = row();
         terminalView.setBackgroundColor(TERMINAL_BACKGROUND);
         terminalStack.addView(terminalView, new LinearLayout.LayoutParams(-1, 0, 1));
+        terminalsDivider = new View(this);
+        terminalsDivider.setBackgroundColor(0xff506881);
+        terminalsDivider.setContentDescription("Drag to resize terminal split");
+        terminalsDivider.setOnTouchListener((view, event) -> {
+            switch (event.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN: return true;
+                case android.view.MotionEvent.ACTION_MOVE:
+                    int[] location = new int[2];
+                    terminalView.getLocationOnScreen(location);
+                    int extent = terminalsSideBySide ? terminalView.getWidth() - view.getWidth()
+                            : terminalView.getHeight() - view.getHeight();
+                    float position = terminalsSideBySide ? event.getRawX() - location[0] : event.getRawY() - location[1];
+                    if (extent > 0) {
+                        terminalsWeight = Math.max(0.2f, Math.min(0.8f, position / extent));
+                        applyTerminalSplitSizes();
+                    }
+                    return true;
+                case android.view.MotionEvent.ACTION_UP: view.performClick(); return true;
+                case android.view.MotionEvent.ACTION_CANCEL: return true;
+                default: return false;
+            }
+        });
         keychain = new SshKeychain(this);
         aiPanel = new AiPanel(this, this::insertAgentCommand, new AiPanel.TerminalContext() {
             @Override public void capture(java.util.function.BiConsumer<String, String> callback) {
@@ -820,7 +865,7 @@ public final class MainActivity extends Activity {
         java.util.Set<String> collapsed = new java.util.HashSet<>(
                 getPreferences(MODE_PRIVATE).getStringSet("collapsed_host_groups", java.util.Collections.emptySet()));
         for (Map.Entry<String, List<Runnable>> group : grouped.entrySet()) {
-            boolean expanded = !collapsed.contains(group.getKey());
+            boolean expanded = !query.isEmpty() || !collapsed.contains(group.getKey());
             LinearLayout heading = row();
             heading.setPadding(dp(2), dp(4), dp(6), dp(3));
             heading.setMinimumHeight(dp(48));
@@ -844,7 +889,7 @@ public final class MainActivity extends Activity {
 
     private void addHostRow(Map<String, List<Runnable>> groups, String group, String title,
                             Profile profile, String query, int index, boolean imported, String distro, String importedId) {
-        String searchable = title + " " + profile.title() + " " + group;
+        String searchable = title + " " + profile.title();
         if (!searchable.toLowerCase(Locale.ROOT).contains(query)) return;
         groups.computeIfAbsent(group, key -> new ArrayList<>()).add(() -> hostList.addView(
                 vaultRow(title, profile.title(), distroIcon(distro),
@@ -1417,11 +1462,33 @@ public final class MainActivity extends Activity {
 
     private void updateAiSplit() {
         boolean visible = aiOpen && activeSession != null;
+        terminalStack.setOrientation(aiSideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         terminalAi.setVisibility(visible ? View.VISIBLE : View.GONE);
         aiDivider.setVisibility(visible ? View.VISIBLE : View.GONE);
-        terminalAi.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, aiWeight));
-        terminalView.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, visible ? 1f - aiWeight : 1f));
+        terminalAi.setLayoutParams(aiSideBySide ? new LinearLayout.LayoutParams(0, -1, aiWeight)
+                : new LinearLayout.LayoutParams(-1, 0, aiWeight));
+        aiDivider.setLayoutParams(aiSideBySide ? new LinearLayout.LayoutParams(dp(12), -1)
+                : new LinearLayout.LayoutParams(-1, dp(12)));
+        float weight = visible ? 1f - aiWeight : 1f;
+        terminalView.setLayoutParams(aiSideBySide ? new LinearLayout.LayoutParams(0, -1, weight)
+                : new LinearLayout.LayoutParams(-1, 0, weight));
         aiToggle.setText(visible ? "Hide AI" : "AI");
+        aiLayoutButton.setVisibility(visible ? View.VISIBLE : View.GONE);
+        aiLayoutButton.setText(aiSideBySide ? "⇵" : "⇄");
+    }
+
+    private void applyTerminalSplitSizes() {
+        int visibleIndex = 0;
+        for (Connection item : sessions.values()) {
+            if (item.view == null) continue;
+            boolean visible = activeSession != null && (item == activeSession || (split && item == splitPartner));
+            item.view.setVisibility(visible ? View.VISIBLE : View.GONE);
+            item.view.getChildAt(0).setVisibility(split ? View.VISIBLE : View.GONE);
+            float weight = !split ? 1f : visibleIndex == 0 ? terminalsWeight : 1f - terminalsWeight;
+            item.view.setLayoutParams(terminalsSideBySide ? new LinearLayout.LayoutParams(0, -1, weight)
+                    : new LinearLayout.LayoutParams(-1, 0, weight));
+            if (visible) visibleIndex++;
+        }
     }
 
     private void updateSessionViews() {
@@ -1451,16 +1518,25 @@ public final class MainActivity extends Activity {
             }
             sessionTabs.addView(tab);
         }
-        boolean horizontal = wideWorkspace();
-        terminalView.setOrientation(horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        for (Connection item : sessions.values()) {
-            if (item.view == null) continue;
-            boolean visible = showing && (item == activeSession || (split && item == splitPartner));
-            item.view.setVisibility(visible ? View.VISIBLE : View.GONE);
-            item.view.getChildAt(0).setVisibility(split ? View.VISIBLE : View.GONE);
-            item.view.setLayoutParams(horizontal ? new LinearLayout.LayoutParams(0, -1, 1)
-                    : new LinearLayout.LayoutParams(-1, 0, 1));
+        terminalView.setOrientation(terminalsSideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        terminalView.removeView(terminalsDivider);
+        if (split) {
+            boolean firstFound = false;
+            for (Connection item : sessions.values()) {
+                if (item.view == null || (item != activeSession && item != splitPartner)) continue;
+                if (firstFound) {
+                    int index = terminalView.indexOfChild(item.view);
+                    terminalView.addView(terminalsDivider, index, terminalsSideBySide
+                            ? new LinearLayout.LayoutParams(dp(12), -1)
+                            : new LinearLayout.LayoutParams(-1, dp(12)));
+                    break;
+                }
+                firstFound = true;
+            }
         }
+        applyTerminalSplitSizes();
+        terminalLayoutButton.setVisibility(showing && split ? View.VISIBLE : View.GONE);
+        terminalLayoutButton.setText(terminalsSideBySide ? "⇵" : "⇄");
         connectButton.setEnabled(sessions.size() < MAX_SESSIONS);
         refreshWorkspacePanel();
     }
