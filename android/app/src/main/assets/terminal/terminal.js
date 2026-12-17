@@ -223,6 +223,10 @@
     }
     return lines.join('\n').slice(-12000);
   };
+  window.netcattyCaptureAiContext = requestId => {
+    // xterm.write is asynchronous; its callback runs after earlier writes are rendered.
+    terminal.write('', () => NetcattyTerminal.aiContext(requestId, window.netcattyAiContext()));
+  };
   window.netcattyFocus = () => terminal.focus();
   window.netcattyPaste = text => { terminal.paste(text); terminal.focus(); };
   window.netcattyKey = key => {

@@ -72,7 +72,8 @@ public final class MainActivity extends Activity {
     private Button snippetsButton;
     private final Map<String, Connection> sessions = new LinkedHashMap<>();
     private static final int MAX_SESSIONS = 4;
-    private Connection activeSession;
+    private volatile Connection activeSession;
+    private volatile long activeSessionEpoch;
     private Connection lastSession;
     private boolean split;
     private Connection splitPartner;
@@ -257,48 +258,83 @@ public final class MainActivity extends Activity {
         aiPanel = new AiPanel(this, this::insertAgentCommand, new AiPanel.TerminalContext() {
             @Override public void capture(java.util.function.BiConsumer<String, String> callback) {
                 Connection item = activeSession;
+                long epoch = activeSessionEpoch;
                 if (item == null || !item.ownsWeb() || !item.ready || item.ended || !item.shellConnected) {
                     callback.accept(null, null);
                     return;
                 }
-                item.web.evaluateJavascript("window.netcattyAiContext()", value -> {
-                    if (activeSession != item || !item.ownsWeb() || item.ended || value == null || "null".equals(value)) {
+                item.requestAiContext(value -> {
+                    if (activeSessionEpoch != epoch || activeSession != item || !item.ownsWeb() || item.ended || !item.shellConnected) {
                         callback.accept(null, null);
                         return;
                     }
-                    try {
-                        String output = new JSONArray("[" + value + "]").getString(0);
-                        callback.accept(item.id, output);
-                    } catch (JSONException failure) { callback.accept(null, null); }
+                    callback.accept(item.id, value);
                 });
             }
-            @Override public void run(String sessionId, String command) {
+            @Override public AgentLoop.Actions bind(String sessionId, String context,
+                    java.util.function.BooleanSupplier cancelled, java.util.function.Consumer<String> progress) {
                 Connection item = sessions.get(sessionId);
-                if (item == null || activeSession != item || item.ended || !item.shellConnected || !item.ownsWeb()) {
-                    new AlertDialog.Builder(MainActivity.this).setMessage("The original SSH session is no longer active.")
-                            .setPositiveButton("OK", null).show();
-                    return;
-                }
-                EditText edit = new EditText(MainActivity.this);
-                edit.setText(command);
-                edit.setTypeface(Typeface.MONOSPACE);
-                edit.setSaveEnabled(false);
-                new AlertDialog.Builder(MainActivity.this).setTitle("Review command for " + item.title())
-                        .setMessage("Insert into the terminal, then press Enter to run.")
-                        .setView(edit).setNegativeButton("Cancel", null)
-                        .setPositiveButton("Insert", (dialog, which) -> {
-                            if (activeSession != item || !item.ownsWeb() || item.ended || !item.shellConnected) return;
-                            String text = edit.getText().toString();
-                            if (text.isEmpty() || text.length() > 4000 || text.matches("(?s).*[\\x00-\\x1f\\x7f].*")) {
-                                android.widget.Toast.makeText(MainActivity.this,
-                                        "Only single-line commands without control characters can be inserted.",
-                                        android.widget.Toast.LENGTH_LONG).show();
-                                return;
+                long epoch = activeSessionEpoch;
+                return new AgentLoop.Actions() {
+                    @Override public boolean isActive() {
+                        return !cancelled.getAsBoolean() && item != null && activeSessionEpoch == epoch && activeSession == item
+                                && !item.ended && item.shellConnected;
+                    }
+                    @Override public String readContext() throws Exception {
+                        if (!isActive()) throw new IOException("Session is no longer active.");
+                        java.util.concurrent.CountDownLatch completed = new java.util.concurrent.CountDownLatch(1);
+                        java.util.concurrent.atomic.AtomicReference<String> result = new java.util.concurrent.atomic.AtomicReference<>();
+                        ui.post(() -> {
+                            if (!isActive() || !item.ownsWeb()) { completed.countDown(); return; }
+                            item.requestAiContext(value -> {
+                                if (isActive() && item.ownsWeb() && value != null) result.set(value);
+                                completed.countDown();
+                            });
+                        });
+                        long deadline = android.os.SystemClock.elapsedRealtime() + 5000;
+                        while (!completed.await(100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                            if (!isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                            if (android.os.SystemClock.elapsedRealtime() >= deadline) throw new IOException("Terminal context timed out.");
+                        }
+                        if (!isActive() || result.get() == null) throw new IOException("Terminal context unavailable.");
+                        return result.get();
+                    }
+                    @Override public String execute(String command, boolean requireApproval) throws Exception {
+                        if (!isActive()) throw new IOException("Session is no longer active.");
+                        if (requireApproval) {
+                            java.util.concurrent.CountDownLatch answered = new java.util.concurrent.CountDownLatch(1);
+                            java.util.concurrent.atomic.AtomicBoolean allowed = new java.util.concurrent.atomic.AtomicBoolean();
+                            java.util.concurrent.atomic.AtomicReference<AlertDialog> dialog = new java.util.concurrent.atomic.AtomicReference<>();
+                            ui.post(() -> {
+                                if (!isActive() || isFinishing()) { answered.countDown(); return; }
+                                AlertDialog prompt = new AlertDialog.Builder(MainActivity.this)
+                                        .setTitle("Run on " + item.title())
+                                        .setMessage(command + "\n\nRuns in the current terminal. "
+                                                + "On shells without prompt integration, readiness is estimated. "
+                                                + "Check that the shell prompt is empty and no program is waiting for input.")
+                                        .setNegativeButton("Deny", (d, which) -> answered.countDown())
+                                        .setPositiveButton("Run", (d, which) -> { allowed.set(true); answered.countDown(); })
+                                        .setOnCancelListener(d -> answered.countDown()).create();
+                                dialog.set(prompt);
+                                prompt.show();
+                            });
+                            try {
+                                while (!answered.await(100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                                    if (!isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                                }
+                            } finally {
+                                ui.post(() -> { AlertDialog prompt = dialog.get(); if (prompt != null) prompt.dismiss(); });
                             }
-                            {
-                                item.web.evaluateJavascript("window.netcattyPaste(" + JSONObject.quote(text) + ")", null);
-                            }
-                        }).show();
+                            if (!allowed.get()) return null;
+                        }
+                        if (!isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                        progress.accept("Preparing command for " + item.title() + ": " + command);
+                        String result = item.session.executeAgentInPty(command, this::isActive, true);
+                        if (!isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                        progress.accept("Result from " + item.title() + ":\n" + result);
+                        return result;
+                    }
+                };
             }
         });
         workspacePanel = new WorkspacePanel(this, new WorkspacePanel.Listener() {
@@ -1383,6 +1419,8 @@ public final class MainActivity extends Activity {
     private void showVault() {
         if (aiOpen) { aiOpen = false; detach(aiPanel.getView()); renderWorkspace(); }
         hideKeyboard();
+        aiPanel.onTerminalChanged(null);
+        activeSessionEpoch++;
         activeSession = null;
         aiPanel.setTerminalTitle(null);
         serverStatsView.setText("");
@@ -1397,6 +1435,8 @@ public final class MainActivity extends Activity {
             splitPartner = activeSession;
             split = splitPartner != null;
         }
+        aiPanel.onTerminalChanged(item.id);
+        if (activeSession != item) activeSessionEpoch++;
         activeSession = item;
         aiPanel.setTerminalTitle(item.title());
         lastSession = item;
@@ -1566,6 +1606,7 @@ public final class MainActivity extends Activity {
     }
 
     private void closeSession(Connection item) {
+        if (activeSession == item) aiPanel.onTerminalChanged(null);
         if (lastSession == item) lastSession = null;
         if (sessions.remove(item.id) == null) return;
         item.password = null;
@@ -1574,6 +1615,7 @@ public final class MainActivity extends Activity {
         if (item.view != null) terminalView.removeView(item.view);
         item.destroyWeb();
         if (activeSession == item) {
+            activeSessionEpoch++;
             activeSession = splitPartner != null && sessions.containsKey(splitPartner.id)
                     ? splitPartner : sessions.isEmpty() ? null : sessions.values().iterator().next();
             split = false;
@@ -1676,6 +1718,10 @@ public final class MainActivity extends Activity {
             this.owner = owner;
         }
 
+        @JavascriptInterface public void aiContext(int requestId, String value) {
+            ui.post(() -> owner.completeAiContext(requestId, value));
+        }
+
         @JavascriptInterface public String preferences() {
             JSONObject settings = desktopData.optJSONObject("terminal");
             return settings == null ? "{}" : settings.toString();
@@ -1722,11 +1768,15 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void input(String value) {
-            ui.post(() -> {
-                if (owner.ownsWeb() && owner.ready && !owner.ended) {
-                    owner.session.write(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                }
+            if (!owner.session.noteUserInput()) return;
+            boolean posted = ui.post(() -> {
+                try {
+                    if (value != null && owner.ownsWeb() && owner.ready && !owner.ended) {
+                        owner.session.write(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                } finally { owner.session.finishNotedInput(); }
             });
+            if (!posted) owner.session.finishNotedInput();
         }
 
         @JavascriptInterface public void resize(int width, int height) {
@@ -1757,13 +1807,15 @@ public final class MainActivity extends Activity {
         AlertDialog trustDialog;
         int columns = 80;
         int rows = 24;
-        boolean ready;
-        boolean ended;
-        boolean shellConnected;
+        volatile boolean ready;
+        volatile boolean ended;
+        volatile boolean shellConnected;
         private final Object outputLock = new Object();
         private final ByteArrayOutputStream output = new ByteArrayOutputStream();
         private boolean flushPending;
         private boolean outputOverflow;
+        private int nextAiContextId;
+        private final java.util.HashMap<Integer, java.util.function.Consumer<String>> pendingAiContexts = new java.util.HashMap<>();
 
         Connection(Profile profile, String displayName, String password, SshTerminalSession.KeySource key) {
             this.profile = profile;
@@ -1781,6 +1833,29 @@ public final class MainActivity extends Activity {
             return sessions.containsKey(id) && web != null && !destroyed;
         }
 
+        void requestAiContext(java.util.function.Consumer<String> callback) {
+            if (!ownsWeb() || ended) { callback.accept(null); return; }
+            // Deliver bytes already received by Java before queuing the xterm barrier.
+            flushOutput();
+            int requestId = ++nextAiContextId;
+            Runnable timeout = () -> completeAiContext(requestId, null);
+            pendingAiContexts.put(requestId, value -> {
+                ui.removeCallbacks(timeout);
+                callback.accept(value);
+            });
+            ui.postDelayed(timeout, 5000);
+            try {
+                web.evaluateJavascript("window.netcattyCaptureAiContext(" + requestId + ")", null);
+            } catch (RuntimeException unavailable) {
+                completeAiContext(requestId, null);
+            }
+        }
+
+        void completeAiContext(int requestId, String value) {
+            java.util.function.Consumer<String> callback = pendingAiContexts.remove(requestId);
+            if (callback != null) callback.accept(value == null || value.length() > 12000 ? null : value);
+        }
+
         void updateStatus(String next) {
             message = next;
             if (activeSession == this) status.setText(next);
@@ -1793,6 +1868,9 @@ public final class MainActivity extends Activity {
 
         void destroyWeb() {
             if (web == null) return;
+            java.util.ArrayList<java.util.function.Consumer<String>> pending = new java.util.ArrayList<>(pendingAiContexts.values());
+            pendingAiContexts.clear();
+            for (java.util.function.Consumer<String> callback : pending) callback.accept(null);
             web.removeJavascriptInterface("NetcattyTerminal");
             detach(web);
             web.destroy();
@@ -1849,6 +1927,7 @@ public final class MainActivity extends Activity {
                 if (!sessions.containsKey(id) || ended) return;
                 if ("Connected".equals(message)) {
                     shellConnected = true;
+                    if (activeSession == this && !aiOpen && ready) focusTerminal(this);
                     serverStats = "Loading server stats…";
                     if (activeSession == this) serverStatsView.setText(serverStats);
                     updateSshService();

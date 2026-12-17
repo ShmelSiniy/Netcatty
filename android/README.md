@@ -52,13 +52,24 @@ Messages API format, and enter the HTTPS base URL, model ID and API key. Test or
 save the settings, then open the **AI** tab for chat. Settings are encrypted on
 the device. The provider receives your messages and up to ten previous exchanges.
 
-Use **AI** in an SSH terminal to open or close the chat panel. Select **Include
-visible output from …** to include the active terminal's visible output in the
-next request. This output is sent to the configured provider and can contain
-sensitive information. For shell commands returned in fenced code blocks, **Review
-command** opens an editor. The command can be inserted into the same active
-session, then run by pressing Enter. Insertion is limited to single-line commands
-without control characters.
+Use **AI** in an SSH terminal to open or close the chat panel. The active
+terminal's visible output is included automatically in the next request. This
+output is sent to the configured provider and can contain
+sensitive information; previous exchanges can also include earlier terminal output
+and tool results. The AI can use the active SSH session with these modes:
+
+- **Observer** reads permitted terminal context and does not run commands.
+- **Confirm** asks before each command. On a standard Bash prompt it can use a
+  best-effort prompt check; check that the shell is idle and the command line is
+  empty before approving.
+- **Auto** runs commands without a separate approval when the terminal appears
+  to be ready. Like the desktop prompt detection, the fallback for an ordinary
+  Bash prompt is a best-effort estimate.
+
+Commands run in the current terminal and their output is returned to the model.
+The provider must support tool calls. Shells whose prompt cannot be recognized
+may be unable to run commands. **Stop AI** cancels the AI request; a command already
+sent can continue, and can be interrupted with Ctrl+C in the terminal.
 
 AI settings also offer **Codex** and **Claude Code** buttons that insert their
 commands into the connected SSH terminal. These agents must already be installed
