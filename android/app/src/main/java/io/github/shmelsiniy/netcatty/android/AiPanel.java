@@ -38,6 +38,9 @@ final class AiPanel implements AutoCloseable {
     private final Button test, save, send, clear;
     private final android.widget.Spinner apiFormat, reasoning, agentMode;
     private final Button stop;
+    private final TextView autoWarning;
+    private volatile AgentPolicy.Mode liveMode = AgentPolicy.Mode.CONFIRM;
+    private String lastTerminal;
     private volatile long requestGeneration;
     private java.util.concurrent.Future<?> pending;
     private volatile AiClient pendingClient;
@@ -121,7 +124,20 @@ final class AiPanel implements AutoCloseable {
         agentMode.setAdapter(modes);
         agentMode.setSelection(AgentPolicy.Mode.CONFIRM.ordinal());
         agentMode.setContentDescription("AI permission mode");
+        agentMode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View item, int position, long id) {
+                AgentPolicy.Mode selected = AgentPolicy.Mode.values()[position];
+                if (selected == liveMode) return; // programmatic selection or no change
+                if (selected == AgentPolicy.Mode.AUTO) confirmAuto();
+                else setMode(selected);
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
         chat.addView(agentMode);
+        autoWarning = label("Auto: AI runs commands without confirmation", 13, true);
+        autoWarning.setTextColor(0xFFD32F2F);
+        autoWarning.setVisibility(View.GONE);
+        chat.addView(autoWarning);
         chat.addView(label("The active SSH terminal and its visible output are shared with the AI provider.", 13, false));
         prompt = field(chat, null, "Ask AI…", InputType.TYPE_TEXT_FLAG_MULTI_LINE, 16000);
         prompt.setMaxLines(4);
@@ -162,7 +178,31 @@ final class AiPanel implements AutoCloseable {
 
     View getView() { return view; }
 
+    private void setMode(AgentPolicy.Mode mode) {
+        liveMode = mode;
+        if (agentMode.getSelectedItemPosition() != mode.ordinal()) agentMode.setSelection(mode.ordinal());
+        autoWarning.setVisibility(mode == AgentPolicy.Mode.AUTO ? View.VISIBLE : View.GONE);
+    }
+
+    private void confirmAuto() {
+        android.app.AlertDialog[] shown = new android.app.AlertDialog[1];
+        boolean[] accepted = new boolean[1];
+        shown[0] = new android.app.AlertDialog.Builder(activity)
+                .setTitle("Enable Auto mode?")
+                .setMessage("Terminal output and command results are sent to the AI provider and can contain "
+                        + "prompt injection. In Auto mode the AI runs commands without asking you. "
+                        + "Only use it on trusted servers.\n\nIn each new shell the first command still needs "
+                        + "one confirmation.")
+                .setPositiveButton("Enable Auto", (d, which) -> { accepted[0] = true; setMode(AgentPolicy.Mode.AUTO); })
+                .setNegativeButton("Cancel", null)
+                .setOnDismissListener(d -> { if (!accepted[0]) setMode(AgentPolicy.Mode.CONFIRM); })
+                .create();
+        shown[0].show();
+    }
+
     void onTerminalChanged(String sessionId) {
+        if (sessionId == null ? lastTerminal != null : !sessionId.equals(lastTerminal)) setMode(AgentPolicy.Mode.CONFIRM);
+        lastTerminal = sessionId;
         if (boundSession != null && !boundSession.equals(sessionId)) cancelRequest();
     }
 
@@ -206,6 +246,7 @@ final class AiPanel implements AutoCloseable {
     }
 
     private void resetChat() {
+        setMode(AgentPolicy.Mode.CONFIRM);
         conversation.clear();
         conversationViews.clear();
         messages.removeAllViews();
@@ -256,7 +297,7 @@ final class AiPanel implements AutoCloseable {
             input.put(AiClient.message("user", content));
             final long generation = requestGeneration;
             boundSession = sessionId;
-            final AgentPolicy.Mode mode = AgentPolicy.Mode.values()[agentMode.getSelectedItemPosition()];
+            final java.util.function.Supplier<AgentPolicy.Mode> mode = () -> liveMode;
             final boolean contextEnabled = sessionId != null;
             final List<String> activityLog = java.util.Collections.synchronizedList(new ArrayList<>());
             final AgentLoop.Actions agentActions = sessionId == null ? null : terminalContext.bind(sessionId, context,
@@ -273,6 +314,10 @@ final class AiPanel implements AutoCloseable {
                 try {
                     String reply = testing || agentActions == null ? client.reply(input)
                             : AgentLoop.run(client, input, mode, contextEnabled, agentActions);
+                    if (reply.trim().isEmpty() && agentActions != null && !activityLog.isEmpty()) {
+                        reply = "(No final text from the model.)";
+                        input.put(input.length() - 1, AiClient.message("assistant", reply));
+                    }
                     if (reply.trim().isEmpty()) throw new AiClient.ProviderError("The provider returned no text.");
                     final String answerText = reply;
                     if (testing || agentActions == null) input.put(AiClient.message("assistant", answerText));
@@ -318,6 +363,18 @@ final class AiPanel implements AutoCloseable {
                     });
                 } catch (Exception failure) {
                     String error = connectionError(failure);
+                    JSONArray failedTurn = null;
+                    if (!testing && agentActions != null && !activityLog.isEmpty()) {
+                        // Never keep dangling tool calls; record a minimal consistent turn instead.
+                        String log = android.text.TextUtils.join("\n\n", new ArrayList<>(activityLog));
+                        if (log.length() > 8000) log = log.substring(log.length() - 8000);
+                        try {
+                            failedTurn = new JSONArray().put(AiClient.message("user", content)).put(AiClient.message("assistant",
+                                    "Previous turn failed: " + error + ". These commands were sent to the terminal; each may have run, "
+                                    + "partially run, or still be running. Do not assume success; check the server state before retrying.\n" + log));
+                        } catch (JSONException ignored) {}
+                    }
+                    final JSONArray recordedTurn = failedTurn;
                     activity.runOnUiThread(() -> {
                         if (closed || generation != requestGeneration) return;
                         boundSession = null;
@@ -330,6 +387,14 @@ final class AiPanel implements AutoCloseable {
                                 TextView eventView = label(android.text.TextUtils.join("\n\n", activityLog), 13, false);
                                 eventView.setTextIsSelectable(true);
                                 messages.addView(eventView);
+                                if (recordedTurn != null) {
+                                    if (conversation.size() == HISTORY_MESSAGES / 2) {
+                                        conversation.remove(0);
+                                        messages.removeView(conversationViews.remove(0));
+                                    }
+                                    conversation.add(recordedTurn);
+                                    conversationViews.add(eventView);
+                                }
                                 history.post(() -> history.fullScroll(View.FOCUS_DOWN));
                             }
                         }

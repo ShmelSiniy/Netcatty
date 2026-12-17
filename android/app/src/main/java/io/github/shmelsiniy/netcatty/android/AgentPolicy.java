@@ -15,4 +15,16 @@ final class AgentPolicy {
         if (!"terminal_execute".equals(tool) || mode == Mode.OBSERVER) return Decision.DENY;
         return mode == Mode.CONFIRM ? Decision.APPROVAL_REQUIRED : Decision.ALLOW;
     }
+
+    /** True for control or invisible formatting characters (bidi overrides, zero-width, ESC...) other than \n and \t. */
+    static boolean hasUnsafeCharacters(String text) {
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp == '\n' || cp == '\t') continue;
+            if (Character.getType(cp) == Character.FORMAT || Character.isISOControl(cp)
+                    || cp == 0x2028 || cp == 0x2029) return true;
+        }
+        return false;
+    }
 }

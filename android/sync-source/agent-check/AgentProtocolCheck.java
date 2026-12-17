@@ -21,7 +21,7 @@ public final class AgentProtocolCheck {
                 .put(new JSONObject().put("type", "tool_use").put("id", id).put("name", "terminal_execute")
                         .put("input", new JSONObject().put("command", "pwd"))));
     }
-    private static final class FakeActions implements AgentLoop.Actions {
+    private static class FakeActions implements AgentLoop.Actions {
         int executions;
         boolean approved;
         boolean active = true;
@@ -108,6 +108,34 @@ public final class AgentProtocolCheck {
         AgentLoop.Provider duplicate = (history, tools) -> AiClient.parseTurn(openaiCall("repeat", "pwd"), "openai");
         try { AgentLoop.run(duplicate, "openai", messages, AgentPolicy.Mode.AUTO, false, actions); throw new AssertionError(); }
         catch (IOException expected) { check(actions.executions == 1); }
+        // Live mode: AUTO at first call, downgraded to OBSERVER before the second.
+        final AgentPolicy.Mode[] live = {AgentPolicy.Mode.AUTO};
+        FakeActions liveActions = new FakeActions() {
+            @Override public String execute(String command, boolean requireApproval) {
+                live[0] = AgentPolicy.Mode.OBSERVER;
+                return super.execute(command, requireApproval);
+            }
+        };
+        final int[] liveStep = {0};
+        AgentLoop.Provider liveProvider = (history, tools) -> {
+            if (liveStep[0]++ < 2) return AiClient.parseTurn(openaiCall("live" + liveStep[0], "pwd"), "openai");
+            check(history.getJSONObject(history.length() - 1).getString("content").contains("not permitted"));
+            return new AiClient.Turn(AiClient.message("assistant", "done"), "done", new JSONArray());
+        };
+        check("done".equals(AgentLoop.run(liveProvider, "openai", new JSONArray().put(AiClient.message("user", "x")),
+                () -> live[0], true, liveActions)));
+        check(liveActions.executions == 1);
+        // Unsafe characters are rejected before reaching Actions.
+        FakeActions unsafeActions = new FakeActions();
+        final int[] unsafeStep = {0};
+        AgentLoop.Provider unsafeProvider = (history, tools) -> {
+            if (unsafeStep[0]++ == 0) return AiClient.parseTurn(openaiCall("u1", "ls \u202e"), "openai");
+            check(history.getJSONObject(history.length() - 1).getString("content").startsWith("Invalid command: contains control"));
+            return new AiClient.Turn(AiClient.message("assistant", "done"), "done", new JSONArray());
+        };
+        check("done".equals(AgentLoop.run(unsafeProvider, "openai", new JSONArray().put(AiClient.message("user", "x")),
+                AgentPolicy.Mode.AUTO, true, unsafeActions)));
+        check(unsafeActions.executions == 0);
         System.out.println("Agent protocol and permission checks passed.");
     }
 }

@@ -104,6 +104,9 @@ final class PtyReadiness {
                 || marker.equals("133;D") || marker.startsWith("133;D;")) {
             if (marker.equals("133;C") || marker.startsWith("133;C;")
                     || marker.equals("133;D") || marker.startsWith("133;D;")) { hardBusy = true; busyGeneration++; }
+            // An untagged prompt end never grants readiness, but it ends the busy state so the
+            // user-approved prompt heuristic keeps working with ordinary OSC 133 shell integrations.
+            else if (requiredNonce != null && (marker.equals("133;B") || marker.startsWith("133;B;"))) hardBusy = false;
             invalidate();
         } else if (ready) {
             // A title or cwd update between prompt start and end does not close the prompt.

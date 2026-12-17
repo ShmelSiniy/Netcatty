@@ -75,6 +75,12 @@ AI settings also offer **Codex** and **Claude Code** buttons that insert their
 commands into the connected SSH terminal. These agents must already be installed
 and authenticated on the server. Review the command and press Enter to run it.
 
+## AI agent: Auto mode and shell integration
+
+Selecting **Auto** in the AI panel asks for confirmation (terminal output can contain prompt injection; Auto runs commands without asking). The mode resets to Confirm on a new chat or when the terminal changes.
+
+Auto needs no manual setup. The first command in each shell asks for one confirmation; it also tags that bash shell's prompt (`PS1`, current shell only, not persisted) with OSC 133 markers carrying a per-session secret. Later commands in that shell then run without asking. A nested SSH/su/sudo shell or a shell that resets `PS1` is not tagged, so Auto asks again instead of running on another host. Non-bash shells ask every time.
+
 ## Appearance
 
 Open **Settings → Theme** and choose **Light** or **Dark**. Netcatty remembers

@@ -56,5 +56,13 @@ public final class PtyReadinessCheck {
         check(state.isHardBusy());
         send(state, "\u001b]133;A;nc=" + nonce + "\u0007$ \u001b]133;B;nc=" + nonce + "\u0007");
         check(!state.isHardBusy() && state.readyGeneration() >= 0);
+        PtyReadiness forged = new PtyReadiness();
+        forged.requireNonce(nonce);
+        send(forged, "\u001b]133;A\u0007$ \u001b]133;B\u0007");
+        check(forged.readyGeneration() == -1);
+        send(forged, "\u001b]133;A;nc=" + "ffffffffffffffffffffffffffffffff" + "\u0007$ \u001b]133;B;nc=" + "ffffffffffffffffffffffffffffffff" + "\u0007");
+        check(forged.readyGeneration() == -1);
+        send(forged, "\u001b]133;A;nc=" + nonce + "\u0007$ \u001b]133;B;nc=" + nonce + "\u0007");
+        check(forged.readyGeneration() >= 0);
     }
 }

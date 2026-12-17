@@ -6,6 +6,16 @@ if (!(githubClientId ==~ /[A-Za-z0-9_.-]{10,100}/)) {
     throw new IllegalArgumentException('VITE_SYNC_GITHUB_CLIENT_ID must be a GitHub OAuth client ID')
 }
 
+// Release signing secrets come from env vars, falling back to .cache/release.properties.
+def releaseProps = new Properties()
+def releasePropsFile = rootProject.file('.cache/release.properties')
+if (releasePropsFile.isFile()) {
+    releasePropsFile.withInputStream { releaseProps.load(it) }
+}
+def releaseStorePassword = System.getenv('NETCATTY_RELEASE_STORE_PASSWORD') ?: releaseProps.getProperty('storePassword')
+def releaseKeyAlias = System.getenv('NETCATTY_RELEASE_KEY_ALIAS') ?: releaseProps.getProperty('keyAlias') ?: 'netcatty'
+def releaseKeyPassword = System.getenv('NETCATTY_RELEASE_KEY_PASSWORD') ?: releaseProps.getProperty('keyPassword') ?: releaseStorePassword
+
 android {
     namespace 'io.github.shmelsiniy.netcatty.android'
     compileSdk 35
@@ -28,11 +38,35 @@ android {
         debug {
             storeFile rootProject.file('.cache/debug.keystore')
         }
+        release {
+            storeFile rootProject.file('.cache/release.keystore')
+            // Left unset when missing so assembleDebug still configures; release signing will fail then.
+            if (releaseStorePassword) {
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            debuggable false
+            // No proguard rules exist and jsch/bouncycastle rely on reflection.
+            minifyEnabled false
+            shrinkResources false
+            signingConfig signingConfigs.release
+        }
     }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    lint {
+        // lintVital pulls extra tooling outside gradle/verification-metadata.xml.
+        checkReleaseBuilds false
     }
 
     packaging {

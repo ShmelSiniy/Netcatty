@@ -18,14 +18,20 @@ final class AgentLoop {
         String execute(String command, boolean requireApproval) throws Exception;
     }
 
-    static String run(AiClient client, JSONArray messages, AgentPolicy.Mode mode,
+    static String run(AiClient client, JSONArray messages, java.util.function.Supplier<AgentPolicy.Mode> mode,
                       boolean contextEnabled, Actions actions) throws Exception {
         return run(client::complete, client.format, messages, mode, contextEnabled, actions);
     }
 
     static String run(Provider provider, String format, JSONArray messages, AgentPolicy.Mode mode,
                       boolean contextEnabled, Actions actions) throws Exception {
-        JSONArray tools = tools(format, mode, contextEnabled);
+        return run(provider, format, messages, () -> mode, contextEnabled, actions);
+    }
+
+    /** The tool list uses the mode at start; every call is authorized with the mode current at dispatch. */
+    static String run(Provider provider, String format, JSONArray messages, java.util.function.Supplier<AgentPolicy.Mode> mode,
+                      boolean contextEnabled, Actions actions) throws Exception {
+        JSONArray tools = tools(format, mode.get(), contextEnabled);
         HashSet<String> seen = new HashSet<>();
         StringBuilder text = new StringBuilder();
         int totalCalls = 0;
@@ -55,7 +61,7 @@ final class AgentLoop {
                 if (!actions.isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 JSONObject call = turn.calls.getJSONObject(i);
                 String name = call.getString("name");
-                AgentPolicy.Decision decision = AgentPolicy.decide(mode, name, contextEnabled);
+                AgentPolicy.Decision decision = AgentPolicy.decide(mode.get(), name, contextEnabled);
                 String result;
                 boolean error = false;
                 if (decision == AgentPolicy.Decision.DENY) {
@@ -77,6 +83,9 @@ final class AgentLoop {
                         String command = args.getString("command");
                         if (command.trim().isEmpty() || command.length() > 4000 || command.indexOf('\0') >= 0) {
                             result = "Invalid command.";
+                            error = true;
+                        } else if (AgentPolicy.hasUnsafeCharacters(command)) {
+                            result = "Invalid command: contains control or invisible formatting characters.";
                             error = true;
                         } else {
                             try {
@@ -113,9 +122,15 @@ final class AgentLoop {
         throw new IOException("AI tool step limit reached.");
     }
 
+    /** Auto mode: prompt looks idle but the shell is not nonce-verified; one user confirmation is needed. */
+    static final class BootstrapRequired extends IOException {
+        BootstrapRequired() { super("Shell is not verified yet; confirmation required."); }
+    }
+
     static final class ShellNotReady extends IOException {
-        ShellNotReady() { super("Shell readiness is unknown; command was not sent. "
-                + "Wait for an idle shell with an empty command line. "
+        ShellNotReady() { this(""); }
+        ShellNotReady(String hint) { super("Shell readiness is unknown; command was not sent. "
+                + "Wait for an idle shell with an empty command line. " + hint
                 + "Do not claim execution or repeatedly retry; explain the actual error."); }
     }
 
@@ -130,7 +145,7 @@ final class AgentLoop {
     static JSONArray tools(String format, AgentPolicy.Mode mode, boolean contextEnabled) throws JSONException {
         JSONArray tools = new JSONArray();
         if (contextEnabled) tools.put(tool(format, "terminal_read_context", "Read visible terminal output.", false));
-        if (mode != AgentPolicy.Mode.OBSERVER) tools.put(tool(format, "terminal_execute", "Run a shell command in the connected terminal and return its output and exit status.", true));
+        if (mode != AgentPolicy.Mode.OBSERVER) tools.put(tool(format, "terminal_execute", "Run a shell command in the connected terminal and return its output and exit status. Runs via eval in the user's interactive shell: exit, exec and cd affect the session.", true));
         return tools;
     }
 

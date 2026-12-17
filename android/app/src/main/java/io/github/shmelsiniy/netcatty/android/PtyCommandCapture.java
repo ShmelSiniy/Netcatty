@@ -17,6 +17,23 @@ final class PtyCommandCapture {
     private boolean truncated;
     private int exitCode;
 
+    /**
+     * Builds the single-line terminal script for one agent command. A bash-only, idempotent prefix tags the
+     * current shell's PS1 with OSC 133 markers carrying the session nonce (literal backslash-e / backslash-a,
+     * interpreted by bash's prompt expansion), so later commands in this shell are verified automatically.
+     */
+    static String agentScript(String marker, String nonce, String command) {
+        if (!marker.matches("[a-f0-9]{32}") || !nonce.matches("[a-f0-9]{32}")) throw new IllegalArgumentException("Invalid marker");
+        String encodedCommand = java.util.Base64.getEncoder().encodeToString(command.getBytes(StandardCharsets.UTF_8));
+        String variable = "__nc_" + marker;
+        String bootstrap = "if [ -n \"${BASH_VERSION-}\" ]; then case \"$PS1\" in *'nc=" + nonce + "'*) ;; "
+                + "*) PS1='\\[\\e]133;A;nc=" + nonce + "\\a\\]'\"$PS1\"'\\[\\e]133;B;nc=" + nonce + "\\a\\]';; esac; fi; ";
+        return " " + bootstrap + "printf '\\n%s%s\\n' '__NC_" + marker + "' '_S'; "
+                + "if " + variable + "=$(printf %s '" + encodedCommand + "' | command base64 -d && printf .); then "
+                + "eval \"${" + variable + "%.}\"; else printf '%s\\n' 'Cannot decode command'; false; fi; "
+                + "printf '\\n%s%s%s\\n' '__NC_" + marker + "' '_E:' \"$?\"; unset " + variable + "\r";
+    }
+
     PtyCommandCapture(String marker) {
         if (marker == null || !marker.matches("[a-f0-9]{32}")) throw new IllegalArgumentException("Invalid marker");
         start = "__NC_" + marker + "_S";

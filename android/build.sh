@@ -3,6 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
+variant=release
+install_sdk=0
+for arg in "$@"; do
+    case "$arg" in
+        --install-sdk) install_sdk=1 ;;
+        --debug) variant=debug ;;
+        *) echo "Unknown argument: $arg" >&2; exit 2 ;;
+    esac
+done
 cache="$PWD/.cache"
 mkdir -p "$cache"
 
@@ -19,7 +28,7 @@ download() {
 if [[ -z "${ANDROID_HOME:-}" ]]; then
     export ANDROID_HOME="$cache/sdk"
     if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
-        if [[ "${1:-}" != --install-sdk ]]; then
+        if (( ! install_sdk )); then
             echo 'Set ANDROID_HOME to an SDK with Android 35 and Build Tools 35.0.0.' >&2
             echo 'Or run ./android/build.sh --install-sdk after accepting the Android SDK license at https://developer.android.com/studio/terms' >&2
             exit 1
@@ -46,9 +55,34 @@ if [[ ! -f "$cache/debug.keystore" ]]; then
         -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
         -dname "CN=Android Debug,O=Android,C=US"
 fi
-"$cache/gradle-8.9/bin/gradle" :app:assembleDebug
-apk=app/build/outputs/apk/debug/app-debug.apk
+if [[ "$variant" == release ]]; then
+    if [[ ! -f "$cache/release.keystore" ]]; then
+        pass="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+        keytool -genkeypair -keystore "$cache/release.keystore" -storepass "$pass" -keypass "$pass" \
+            -alias netcatty -keyalg RSA -keysize 4096 -validity 10000 \
+            -dname "CN=Netcatty Android,O=Netcatty"
+        printf 'storePassword=%s\nkeyAlias=netcatty\nkeyPassword=%s\n' "$pass" "$pass" > "$cache/release.properties"
+    fi
+    if [[ -z "${NETCATTY_RELEASE_STORE_PASSWORD:-}" ]]; then
+        prop() { sed -n "s/^$1=//p" "$cache/release.properties" | head -n1; }
+        export NETCATTY_RELEASE_STORE_PASSWORD="$(prop storePassword)"
+        export NETCATTY_RELEASE_KEY_ALIAS="$(prop keyAlias)"
+        export NETCATTY_RELEASE_KEY_PASSWORD="$(prop keyPassword)"
+    fi
+    task=:app:assembleRelease
+    apk=app/build/outputs/apk/release/app-release.apk
+else
+    task=:app:assembleDebug
+    apk=app/build/outputs/apk/debug/app-debug.apk
+fi
+"$cache/gradle-8.9/bin/gradle" "$task"
 tools="$ANDROID_HOME/build-tools/35.0.0"
 "$tools/zipalign" -c 4 "$apk"
 "$tools/apksigner" verify --verbose --print-certs "$apk"
+if [[ "$variant" == release ]]; then
+    if "$tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk" | grep -Ei 'debuggable.*(true|0xffffffff)'; then
+        echo "Refusing to publish: $apk is debuggable." >&2
+        exit 1
+    fi
+fi
 echo "$PWD/$apk"

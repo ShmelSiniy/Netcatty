@@ -68,10 +68,22 @@ public final class SshTerminalSession implements AutoCloseable {
     private volatile int[] size;
     private final java.util.concurrent.ScheduledExecutorService stats = Executors.newSingleThreadScheduledExecutor();
 
+    private final String promptNonce;
+
     public SshTerminalSession(File knownHosts, Listener listener) {
         this.knownHosts = knownHosts;
         this.listener = listener;
+        byte[] random = new byte[16];
+        new java.security.SecureRandom().nextBytes(random);
+        StringBuilder hex = new StringBuilder();
+        for (byte value : random) hex.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+        promptNonce = hex.toString();
+        // Only OSC 133 prompt markers tagged with this per-session nonce can mark the shell ready.
+        synchronized (ptyStateLock) { ptyReadiness.requireNonce(promptNonce); }
     }
+
+    /** Per-session secret that OSC 133 A/B markers must carry (nc=NONCE) to count as shell readiness. */
+    String promptNonce() { return promptNonce; }
 
     public void connect(String host, int port, String username, String password, int columns, int rows) {
         connect(host, port, username, password, columns, rows, null);
@@ -250,6 +262,17 @@ public final class SshTerminalSession implements AutoCloseable {
         }
     }
 
+    /** Chooses the failure for an unverified shell: bootstrap confirmation when the prompt looks ready, else not-ready. */
+    private IOException notReady(boolean allowLikelyPrompt) {
+        synchronized (ptyStateLock) {
+            if (!allowLikelyPrompt && !ptyReadiness.isHardBusy() && ptyPrompt.readyGeneration() >= 0) {
+                return new AgentLoop.BootstrapRequired();
+            }
+        }
+        return allowLikelyPrompt ? new AgentLoop.ShellNotReady()
+                : new AgentLoop.ShellNotReady("The shell prompt was not detected. ");
+    }
+
     /** Executes a POSIX shell command in the existing terminal, when readiness is known. */
     String executeAgentInPty(String command, java.util.function.BooleanSupplier valid, boolean allowLikelyPrompt)
             throws IOException, InterruptedException {
@@ -265,12 +288,7 @@ public final class SshTerminalSession implements AutoCloseable {
         PtyCommandCapture capture = new PtyCommandCapture(marker);
         // The entire command must travel as one printable terminal line. Literal newlines or
         // control bytes can be interpreted by the foreground terminal before the shell sees quotes.
-        String encodedCommand = Base64.getEncoder().encodeToString(command.getBytes(StandardCharsets.UTF_8));
-        String variable = "__nc_" + marker;
-        String script = "printf '\\n%s%s\\n' '__NC_" + marker + "' '_S'; "
-                + "if " + variable + "=$(printf %s '" + encodedCommand + "' | command base64 -d && printf .); then "
-                + "eval \"${" + variable + "%.}\"; else printf '%s\\n' 'Cannot decode command'; false; fi; "
-                + "printf '\\n%s%s%s\\n' '__NC_" + marker + "' '_E:' \"$?\"; unset " + variable + "\r";
+        String script = PtyCommandCapture.agentScript(marker, promptNonce, command);
         if (script.getBytes(StandardCharsets.UTF_8).length > 4000) {
             throw new AgentLoop.CommandNotSent("Command is too long for the terminal.");
         }
@@ -283,7 +301,7 @@ public final class SshTerminalSession implements AutoCloseable {
                 if (pendingUserWrites == 0 && !dirtyUserEdit && ptyCapture == null && (ptyReadiness.readyGeneration() >= 0
                         || (allowLikelyPrompt && !ptyReadiness.isHardBusy() && ptyPrompt.readyGeneration() >= 0))) break;
             }
-            if (android.os.SystemClock.elapsedRealtime() >= promptDeadline) throw new AgentLoop.ShellNotReady();
+            if (android.os.SystemClock.elapsedRealtime() >= promptDeadline) throw notReady(allowLikelyPrompt);
             Thread.sleep(25);
         }
         java.util.concurrent.atomic.AtomicBoolean abandoned = new java.util.concurrent.atomic.AtomicBoolean();
@@ -303,7 +321,7 @@ public final class SshTerminalSession implements AutoCloseable {
                             || !(ptyReadiness.consume(promptGeneration)
                             || (allowLikelyPrompt && !ptyReadiness.isHardBusy()
                             && ptyPrompt.consume(likelyPromptGeneration)))) {
-                        throw new java.util.concurrent.CompletionException(new AgentLoop.ShellNotReady());
+                        throw new java.util.concurrent.CompletionException(notReady(allowLikelyPrompt));
                     }
                     ptyCapture = capture;
                     ptyPrompt.userInput();
@@ -344,6 +362,7 @@ public final class SshTerminalSession implements AutoCloseable {
         } catch (java.util.concurrent.ExecutionException failure) {
             Throwable cause = failure.getCause();
             if (cause instanceof java.util.concurrent.CompletionException) cause = cause.getCause();
+            if (cause instanceof AgentLoop.BootstrapRequired) throw (AgentLoop.BootstrapRequired) cause;
             if (cause instanceof AgentLoop.ShellNotReady) throw (AgentLoop.ShellNotReady) cause;
             throw new IOException("Terminal write failed; command may have run.", failure);
         } finally {
@@ -352,54 +371,6 @@ public final class SshTerminalSession implements AutoCloseable {
                 if (ptyCapture == capture) ptyCapture = null;
             }
             dispatched.cancel(true);
-        }
-    }
-
-    /** Executes a non-interactive command on this SSH connection. */
-    String executeAgentCommand(String command) throws IOException, InterruptedException {
-        if (command == null || command.trim().isEmpty() || command.length() > 4000
-                || command.indexOf('\0') >= 0) throw new IOException("Invalid command.");
-        Session active = session;
-        if (closed.get() || active == null || !active.isConnected()) throw new IOException("SSH session is closed.");
-        ChannelExec channel = null;
-        try {
-            channel = (ChannelExec) active.openChannel("exec");
-            channel.setCommand(command);
-            channel.setInputStream(null);
-            InputStream stdout = channel.getInputStream();
-            InputStream stderr = channel.getErrStream();
-            channel.connect(TIMEOUT_MS);
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-            java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
-            byte[] buffer = new byte[4096];
-            boolean truncated = false;
-            long deadline = android.os.SystemClock.elapsedRealtime() + 30000;
-            while (true) {
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                if (closed.get() || !active.isConnected()) throw new IOException("SSH session ended.");
-                for (int streamIndex = 0; streamIndex < 2; streamIndex++) {
-                    InputStream stream = streamIndex == 0 ? stdout : stderr;
-                    java.io.ByteArrayOutputStream target = streamIndex == 0 ? out : err;
-                    int reads = 0;
-                    while (stream.available() > 0 && reads++ < 16) {
-                        int count = stream.read(buffer, 0, Math.min(buffer.length, stream.available()));
-                        if (count < 0) break;
-                        int allowed = Math.min(count, Math.max(0, 32768 - out.size() - err.size()));
-                        if (allowed > 0) target.write(buffer, 0, allowed);
-                        if (allowed < count) truncated = true;
-                    }
-                }
-                if (channel.isClosed() && stdout.available() == 0 && stderr.available() == 0) break;
-                if (android.os.SystemClock.elapsedRealtime() >= deadline) throw new IOException("Command timed out.");
-                Thread.sleep(50);
-            }
-            return "Exit status: " + channel.getExitStatus() + "\nstdout:\n"
-                    + out.toString("UTF-8") + "\nstderr:\n" + err.toString("UTF-8")
-                    + (truncated ? "\n[Output truncated]" : "");
-        } catch (com.jcraft.jsch.JSchException failure) {
-            throw new IOException("Could not execute SSH command.", failure);
-        } finally {
-            if (channel != null) channel.disconnect();
         }
     }
 

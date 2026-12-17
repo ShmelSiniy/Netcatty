@@ -133,6 +133,73 @@ public final class MainActivity extends Activity {
         super.attachBaseContext(base.createConfigurationContext(override));
     }
 
+    private static final String BOOTSTRAP_NOTE = "Auto mode: this terminal's shell is not verified yet. "
+            + "Confirm this command once; it also marks this shell's prompt so further commands in this shell "
+            + "run without confirmation. If you are inside a nested SSH/su/sudo shell, the prompt can only be "
+            + "verified after you approve a command there.";
+
+    /** Shows the command approval dialog and blocks until answered; true when the user chose Run. */
+    private boolean askCommandApproval(String title, String command, String extra,
+                                       java.util.function.BooleanSupplier active) throws InterruptedException {
+        java.util.concurrent.CountDownLatch answered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean allowed = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<AlertDialog> dialog = new java.util.concurrent.atomic.AtomicReference<>();
+        ui.post(() -> {
+            if (!active.getAsBoolean() || isFinishing()) { answered.countDown(); return; }
+            int lines = 1;
+            for (int i = 0; i < command.length(); i++) if (command.charAt(i) == '\n') lines++;
+            LinearLayout box = new LinearLayout(MainActivity.this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            int pad = dp(16);
+            box.setPadding(pad, dp(8), pad, 0);
+            TextView header = new TextView(MainActivity.this);
+            header.setText(lines + (lines == 1 ? " line, " : " lines, ") + command.length() + " characters");
+            header.setTextColor(VaultStyle.muted(MainActivity.this));
+            box.addView(header);
+            ScrollView scroller = new ScrollView(MainActivity.this);
+            TextView body = new TextView(MainActivity.this);
+            body.setTypeface(android.graphics.Typeface.MONOSPACE);
+            body.setTextIsSelectable(true);
+            body.setText(command);
+            scroller.addView(body);
+            box.addView(scroller, new LinearLayout.LayoutParams(-1, dp(220)));
+            TextView note = new TextView(MainActivity.this);
+            note.setText((extra == null ? "" : extra + "\n\n") + "Runs in the current terminal. "
+                    + "On shells without prompt integration, readiness is estimated. "
+                    + "Check that the shell prompt is empty and no program is waiting for input. "
+                    + "Scroll to the end of the command to enable Run.");
+            note.setTextColor(VaultStyle.muted(MainActivity.this));
+            note.setPadding(0, dp(8), 0, 0);
+            box.addView(note);
+            AlertDialog prompt = new AlertDialog.Builder(MainActivity.this)
+                    .setTitle(title)
+                    .setView(box)
+                    .setNegativeButton("Deny", (d, which) -> answered.countDown())
+                    .setPositiveButton("Run", (d, which) -> { allowed.set(true); answered.countDown(); })
+                    .setOnCancelListener(d -> answered.countDown()).create();
+            prompt.setOnShowListener(d -> {
+                android.widget.Button run = prompt.getButton(AlertDialog.BUTTON_POSITIVE);
+                run.setEnabled(false);
+                Runnable check = () -> {
+                    View content = scroller.getChildAt(0);
+                    if (content != null && !scroller.canScrollVertically(1)) run.setEnabled(true);
+                };
+                scroller.getViewTreeObserver().addOnScrollChangedListener(check::run);
+                scroller.post(check);
+            });
+            dialog.set(prompt);
+            prompt.show();
+        });
+        try {
+            while (!answered.await(100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                if (!active.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            }
+        } finally {
+            ui.post(() -> { AlertDialog prompt = dialog.get(); if (prompt != null) prompt.dismiss(); });
+        }
+        return allowed.get();
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
@@ -301,35 +368,17 @@ public final class MainActivity extends Activity {
                     }
                     @Override public String execute(String command, boolean requireApproval) throws Exception {
                         if (!isActive()) throw new IOException("Session is no longer active.");
-                        if (requireApproval) {
-                            java.util.concurrent.CountDownLatch answered = new java.util.concurrent.CountDownLatch(1);
-                            java.util.concurrent.atomic.AtomicBoolean allowed = new java.util.concurrent.atomic.AtomicBoolean();
-                            java.util.concurrent.atomic.AtomicReference<AlertDialog> dialog = new java.util.concurrent.atomic.AtomicReference<>();
-                            ui.post(() -> {
-                                if (!isActive() || isFinishing()) { answered.countDown(); return; }
-                                AlertDialog prompt = new AlertDialog.Builder(MainActivity.this)
-                                        .setTitle("Run on " + item.title())
-                                        .setMessage(command + "\n\nRuns in the current terminal. "
-                                                + "On shells without prompt integration, readiness is estimated. "
-                                                + "Check that the shell prompt is empty and no program is waiting for input.")
-                                        .setNegativeButton("Deny", (d, which) -> answered.countDown())
-                                        .setPositiveButton("Run", (d, which) -> { allowed.set(true); answered.countDown(); })
-                                        .setOnCancelListener(d -> answered.countDown()).create();
-                                dialog.set(prompt);
-                                prompt.show();
-                            });
-                            try {
-                                while (!answered.await(100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                                    if (!isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                                }
-                            } finally {
-                                ui.post(() -> { AlertDialog prompt = dialog.get(); if (prompt != null) prompt.dismiss(); });
-                            }
-                            if (!allowed.get()) return null;
-                        }
+                        if (requireApproval && !askCommandApproval("Run on " + item.title(), command, null, this::isActive)) return null;
                         if (!isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
                         progress.accept("Preparing command for " + item.title() + ": " + command);
-                        String result = item.session.executeAgentInPty(command, this::isActive, true);
+                        String result;
+                        try {
+                            result = item.session.executeAgentInPty(command, this::isActive, requireApproval);
+                        } catch (AgentLoop.BootstrapRequired unverified) {
+                            if (!askCommandApproval("Run on " + item.title(), command, BOOTSTRAP_NOTE, this::isActive)) return null;
+                            if (!isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                            result = item.session.executeAgentInPty(command, this::isActive, true);
+                        }
                         if (!isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
                         progress.accept("Result from " + item.title() + ":\n" + result);
                         return result;
