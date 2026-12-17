@@ -62,7 +62,8 @@ jobs:
           [[ -n "$NETCATTY_RELEASE_STORE_PASSWORD" ]] || { echo "Secret ANDROID_RELEASE_STORE_PASSWORD is not set." >&2; exit 1; }
           bash android/build.sh --install-sdk
           cp android/app/build/outputs/apk/release/app-release.apk "Netcatty-Android-${{ steps.version.outputs.version }}.apk"
-          sha256sum "Netcatty-Android-${{ steps.version.outputs.version }}.apk"
+          cp "Netcatty-Android-${{ steps.version.outputs.version }}.apk" Netcatty-Android.apk
+          sha256sum Netcatty-Android*.apk
 
       - name: Publish release
         env:
@@ -71,7 +72,7 @@ jobs:
           NOTES: ${{ steps.version.outputs.notes }}
           LATEST: ${{ inputs.latest }}
         run: |
-          gh release create "android-v$VERSION" "Netcatty-Android-$VERSION.apk" \
+          gh release create "android-v$VERSION" "Netcatty-Android-$VERSION.apk" Netcatty-Android.apk \
             --target "$(git rev-parse HEAD)" \
             --title "Netcatty Android $VERSION" \
             --notes-file "$NOTES" \
