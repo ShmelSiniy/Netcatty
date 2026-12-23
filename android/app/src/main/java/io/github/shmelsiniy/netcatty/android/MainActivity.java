@@ -109,7 +109,8 @@ public final class MainActivity extends Activity {
     private EditText portField;
     private EditText userField;
     private EditText passwordField;
-    private android.widget.CheckBox rememberKey;
+    private android.widget.CheckBox rememberCredentials;
+    private HostSecretStore hostSecrets;
     private Button connectButton;
     private GitHubSyncPanel githubPanel;
     private ObjectSyncPanel webdavPanel;
@@ -289,6 +290,7 @@ public final class MainActivity extends Activity {
             }
         });
         keychain = new SshKeychain(this);
+        hostSecrets = new HostSecretStore(this);
         aiPanel = new AiPanel(this, this::insertAgentCommand, new AiPanel.TerminalContext() {
             @Override public void capture(java.util.function.BiConsumer<String, String> callback) {
                 Connection item = activeSession;
@@ -430,11 +432,23 @@ public final class MainActivity extends Activity {
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         passwordField.setSaveEnabled(false);
         form.addView(keychain.selector(passwordField));
-        rememberKey = new android.widget.CheckBox(this);
-        rememberKey.setText("Remember SSH key for this host");
-        rememberKey.setTextColor(VaultStyle.text(this));
-        rememberKey.setMinHeight(dp(48));
-        form.addView(rememberKey);
+        rememberCredentials = new android.widget.CheckBox(this);
+        rememberCredentials.setText("Remember credentials for this host");
+        rememberCredentials.setTextColor(VaultStyle.text(this));
+        rememberCredentials.setMinHeight(dp(48));
+        form.addView(rememberCredentials);
+        TextWatcher identityWatcher = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable value) {
+                refreshSecretHint();
+            }
+        };
+        hostField.addTextChangedListener(identityWatcher);
+        portField.addTextChangedListener(identityWatcher);
+        userField.addTextChangedListener(identityWatcher);
+        rememberCredentials.setOnCheckedChangeListener((view, checked) -> refreshSecretHint());
+        keychain.onSelectionChanged(this::refreshSecretHint);
         passwordField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
         passwordField.setOnEditorActionListener((view, action, event) -> {
             if (action != android.view.inputmethod.EditorInfo.IME_ACTION_GO) return false;
@@ -513,7 +527,7 @@ public final class MainActivity extends Activity {
         return field;
     }
 
-    private Profile readProfile() {
+    private Profile typedProfile() {
         String host = hostField.getText().toString().trim();
         if (host.startsWith("[") && host.endsWith("]")) {
             host = host.substring(1, host.length() - 1);
@@ -525,6 +539,14 @@ public final class MainActivity extends Activity {
         } catch (NumberFormatException ignored) {
             port = 0;
         }
+        return new Profile(host, port, user);
+    }
+
+    private Profile readProfile() {
+        Profile profile = typedProfile();
+        String host = profile.host;
+        String user = profile.user;
+        int port = profile.port;
         if (!host.matches("[A-Za-z0-9._:%-]+")) {
             hostField.setError("Enter a hostname or IP address");
             hostField.requestFocus();
@@ -540,7 +562,16 @@ public final class MainActivity extends Activity {
             userField.requestFocus();
             return null;
         }
-        return new Profile(host, port, user);
+        return profile;
+    }
+
+    private void refreshSecretHint() {
+        String hint = "";
+        if (rememberCredentials.isChecked() && !keychain.isSavedKeyUnavailable()
+                && hostSecrets.find(keyPreference(typedProfile()), keychain.selectedKeyId()) != null) {
+            hint = "Saved \u2014 leave empty to use it";
+        }
+        passwordField.setHint(hint);
     }
 
     private JSONArray profiles() {
@@ -567,12 +598,17 @@ public final class MainActivity extends Activity {
                     return;
                 }
             }
-            if (!rememberKeyFor(profile)) return;
+            JSONObject replaced = selectedLocalIndex >= 0 ? list.optJSONObject(selectedLocalIndex) : null;
+            Profile previous = replaced == null ? null : Profile.fromJson(replaced);
+            if (!rememberCredentialsFor(profile)) return;
             JSONObject entry = new JSONObject().put("host", profile.host)
                     .put("port", profile.port).put("user", profile.user);
             if (selectedLocalIndex >= 0) list.put(selectedLocalIndex, entry);
             else list.put(entry);
             storeProfiles(list);
+            if (previous != null && !keyPreference(previous).equals(keyPreference(profile))) {
+                forgetCredentials(previous);
+            }
             status.setText("Host saved");
             editing = false;
             passwordField.setText("");
@@ -1049,8 +1085,10 @@ public final class MainActivity extends Activity {
         passwordField.setText("");
         String savedKey = profile == null ? null : getPreferences(MODE_PRIVATE)
                 .getString(keyPreference(profile), null);
-        rememberKey.setChecked(savedKey != null);
+        rememberCredentials.setChecked(savedKey != null
+                || profile != null && hostSecrets.contains(keyPreference(profile)));
         keychain.restoreSelection(savedKey);
+        refreshSecretHint();
         removeHost.setVisibility(index >= 0 ? View.VISIBLE : View.GONE);
         editorTitle.setText(title.isEmpty() ? "New Host" : title);
         hideKeyboard();
@@ -1172,6 +1210,7 @@ public final class MainActivity extends Activity {
             for (int i = selected.length - 1; i >= 0; i--) {
                 if (!selected[i]) continue;
                 String id = ids.get(i);
+                forgetCredentials(choices.get(i));
                 if (id.startsWith("local:")) saved.remove(Integer.parseInt(id.substring(6)));
                 else removed.add(id.substring(3));
             }
@@ -1197,6 +1236,16 @@ public final class MainActivity extends Activity {
         if (index >= selected.length) return;
         final int current = index;
         Profile profile = choices.get(current);
+        String rememberedKey = getPreferences(MODE_PRIVATE).getString(keyPreference(profile), null);
+        SshTerminalSession.KeySource rememberedSource = keychain.savedKey(rememberedKey);
+        if (rememberedKey == null || rememberedSource != null) {
+            String secret = hostSecrets.find(keyPreference(profile), rememberedKey);
+            if (secret != null) {
+                openHost(new Connection(profile, names.get(current), secret, rememberedSource));
+                openSelectedHosts(choices, names, selected, current + 1);
+                return;
+            }
+        }
         EditText password = new EditText(this);
         password.setSingleLine(true);
         password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -1206,24 +1255,35 @@ public final class MainActivity extends Activity {
                 .setView(password).setNegativeButton("Cancel", null)
                 .setPositiveButton("Open", (dialog, which) -> {
                     String savedKey = getPreferences(MODE_PRIVATE).getString(keyPreference(profile), null);
-                    keychain.restoreSelection(savedKey);
-                    if (keychain.isSavedKeyUnavailable()) {
+                    SshTerminalSession.KeySource key = keychain.savedKey(savedKey);
+                    if (savedKey != null && key == null) {
                         status.setText("Saved SSH key unavailable for " + names.get(current));
                         password.setText("");
                         return;
                     }
-                    Connection item = new Connection(profile, names.get(current), password.getText().toString(),
-                            keychain.selectedKey());
+                    Connection item = new Connection(profile, names.get(current), password.getText().toString(), key);
                     password.setText("");
-                    sessions.put(item.id, item);
-                    startSshService();
-                    showTerminal(item);
+                    openHost(item);
                     openSelectedHosts(choices, names, selected, current + 1);
                 }).show();
     }
 
+    private void openHost(Connection item) {
+        sessions.put(item.id, item);
+        startSshService();
+        showTerminal(item);
+    }
+
+    private void forgetCredentials(Profile profile) {
+        String name = keyPreference(profile);
+        getPreferences(MODE_PRIVATE).edit().remove(name).apply();
+        hostSecrets.remove(name);
+        refreshSecretHint();
+    }
+
     private void removeSelectedProfile() {
         if (selectedImportedId != null) {
+            if (editorProfile != null) forgetCredentials(editorProfile);
             java.util.Set<String> hidden = hiddenImportedHosts();
             hidden.add(selectedImportedId);
             getPreferences(MODE_PRIVATE).edit().putStringSet("hidden_imported_hosts", hidden).apply();
@@ -1235,7 +1295,11 @@ public final class MainActivity extends Activity {
         }
         if (selectedLocalIndex < 0) return;
         JSONArray local = profiles();
-        if (local.optJSONObject(selectedLocalIndex) == null) return;
+        JSONObject saved = local.optJSONObject(selectedLocalIndex);
+        if (saved == null) return;
+        try {
+            forgetCredentials(Profile.fromJson(saved));
+        } catch (JSONException ignored) {}
         local.remove(selectedLocalIndex);
         storeProfiles(local);
         editing = false;
@@ -1336,20 +1400,40 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean rememberKeyFor(Profile profile) {
-        String id = keychain.selectedKeyId();
+    private boolean rememberCredentialsFor(Profile profile) {
         if (keychain.isSavedKeyUnavailable()) {
             status.setText("Saved SSH key is unavailable. Select a key before connecting.");
             return false;
         }
-        if (rememberKey.isChecked() && id == null) {
-            status.setText("Choose an SSH key to remember.");
-            return false;
+        if (!rememberCredentials.isChecked()) {
+            forgetCredentials(profile);
+            return true;
+        }
+        String name = keyPreference(profile);
+        String id = keychain.selectedKeyId();
+        String secret = passwordField.getText().toString();
+        if (secret.isEmpty() && hostSecrets.find(name, id) == null) {
+            hostSecrets.remove(name);
+            if (id == null) {
+                status.setText("Enter the SSH password to remember.");
+                refreshSecretHint();
+                return false;
+            }
         }
         android.content.SharedPreferences.Editor editor = getPreferences(MODE_PRIVATE).edit();
-        if (rememberKey.isChecked()) editor.putString(keyPreference(profile), id);
-        else editor.remove(keyPreference(profile));
+        if (id != null) editor.putString(name, id);
+        else editor.remove(name);
         editor.apply();
+        if (!secret.isEmpty()) {
+            try {
+                hostSecrets.save(name, id, secret);
+            } catch (Exception failure) {
+                hostSecrets.remove(name);
+                android.widget.Toast.makeText(this, "Could not save credentials on this device.",
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
+        }
+        refreshSecretHint();
         return true;
     }
 
@@ -1360,15 +1444,18 @@ public final class MainActivity extends Activity {
         }
         Profile profile = readProfile();
         if (profile == null) return;
-        if (!rememberKeyFor(profile)) return;
+        if (!rememberCredentialsFor(profile)) return;
         SshTerminalSession.KeySource key = keychain.selectedKey();
+        String secret = passwordField.getText().toString();
+        if (secret.isEmpty() && rememberCredentials.isChecked()) {
+            String stored = hostSecrets.find(keyPreference(profile), keychain.selectedKeyId());
+            if (stored != null) secret = stored;
+        }
         String name = editorProfile != null && editorProfile.matches(profile) ? editorHostName : null;
-        Connection item = new Connection(profile, name, passwordField.getText().toString(), key);
+        Connection item = new Connection(profile, name, secret, key);
         passwordField.setText("");
         hideKeyboard();
-        sessions.put(item.id, item);
-        startSshService();
-        showTerminal(item);
+        openHost(item);
     }
 
     private void showTerminal(Connection item) {

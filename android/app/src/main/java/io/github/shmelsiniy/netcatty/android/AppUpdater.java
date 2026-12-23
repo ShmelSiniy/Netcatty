@@ -31,7 +31,7 @@ import java.util.concurrent.Executors;
 
 /** Checks releases in the Android fork and opens Android's package installer. */
 final class AppUpdater implements AutoCloseable {
-    private static final String API = "https://api.github.com/repos/ShmelSiniy/Netcatty/releases?per_page=100";
+    private static final String API = "https://api.github.com/repos/ShmelSiniy/Netcatty/releases/latest";
     private static final long MAX_APK = 100L * 1024 * 1024;
     private final Activity activity;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -49,27 +49,20 @@ final class AppUpdater implements AutoCloseable {
         if (manual) showProgress("Checking for updates…");
         worker.execute(() -> {
             try {
-                JSONArray releases = new JSONArray(readText(API));
-                int[] current = version(BuildConfig.VERSION_NAME);
-                int[] newest = current;
+                JSONObject release = new JSONObject(readText(API));
                 String name = null;
                 String url = null;
-                for (int i = 0; i < releases.length(); i++) {
-                    JSONObject release = releases.getJSONObject(i);
-                    if (release.optBoolean("draft")) continue;
-                    String tag = release.optString("tag_name");
-                    if (!tag.matches("android-v[0-9]+\\.[0-9]+\\.[0-9]+")) continue;
-                    int[] candidate = version(tag.substring(9));
-                    if (compare(candidate, newest) <= 0) continue;
-                    JSONArray assets = release.optJSONArray("assets");
-                    if (assets == null) continue;
+                String tag = release.optString("tag_name");
+                JSONArray assets = release.optJSONArray("assets");
+                if (!release.optBoolean("draft") && !release.optBoolean("prerelease")
+                        && tag.matches("android-v[0-9]+\\.[0-9]+\\.[0-9]+") && assets != null
+                        && compare(version(tag.substring(9)), version(BuildConfig.VERSION_NAME)) > 0) {
                     for (int j = 0; j < assets.length(); j++) {
                         JSONObject asset = assets.getJSONObject(j);
                         String assetName = asset.optString("name");
                         String assetUrl = asset.optString("browser_download_url");
                         if (assetName.equals("Netcatty-Android-" + tag.substring(9) + ".apk")
                                 && assetUrl.startsWith("https://github.com/ShmelSiniy/Netcatty/releases/download/")) {
-                            newest = candidate;
                             name = tag.substring(9);
                             url = assetUrl;
                             break;

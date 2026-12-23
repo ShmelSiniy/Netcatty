@@ -5,8 +5,15 @@ System WebView for the terminal. It bundles the same xterm.js release as the
 desktop project and uses an Android-native SSH transport.
 It supports interactive SSH with a password or an imported private key,
 terminal shortcuts, server fingerprint verification, and local saved hosts.
-Saved hosts contain the address, port, and username. The app does not save SSH
-passwords or key passphrases.
+Saved hosts contain the address, port, and username. SSH passwords and key
+passphrases are not saved unless you tick **Remember credentials for this host**,
+which is off by default. The secret is then encrypted with AndroidKeyStore on
+the device, along with the choice of SSH key, when you connect or save the host.
+The password field stays empty; leave it that way to use the saved secret. To
+forget it, untick the box and connect or save the host, or remove the host.
+
+Update checks, automatic and manual, offer only the latest full release, never a
+pre-release.
 
 On first connection, compare the SHA-256 fingerprint with the one supplied by
 your server administrator before approving it. The app refuses a subsequent
@@ -106,15 +113,18 @@ and sha256sum. With Android Platform 35 and Build Tools 35.0.0 already
 installed, set `ANDROID_HOME` to the SDK and run:
 
 ```sh
-./android/build.sh
+./android/build.sh --debug
 ```
 
 With no installed SDK, accept the
 [Android SDK terms](https://developer.android.com/studio/terms), then run
-`./android/build.sh --install-sdk`. The script downloads the pinned build
+`./android/build.sh --install-sdk --debug`. The script downloads the pinned build
 tools, checks their hashes, builds the APK, and verifies its alignment and
 signature. It prints the APK path and its signing certificate fingerprints.
-The output is `android/app/build/outputs/apk/debug/app-debug.apk`.
+The output is `android/app/build/outputs/apk/debug/app-debug.apk`. The debug
+build has its own application ID (`io.github.shmelsiniy.netcatty.android.debug`)
+and is labelled **Netcatty Debug**, so it installs next to the release app and
+keeps separate data.
 
 The script keeps the debug signing key in `android/.cache/debug.keystore`.
 Keep this key if you need to install an update over a previous build or keep

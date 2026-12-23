@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Activity-owned local SSH keys. Passphrases are only provided at connection time. */
+/** Activity-owned local SSH keys. Passphrases are never stored with a key; hosts may remember them. */
 final class SshKeychain implements AutoCloseable {
     private static final int PICK_KEY = 4022;
     private final Activity activity;
@@ -34,6 +34,7 @@ final class SshKeychain implements AutoCloseable {
     private EditText secret;
     private LinearLayout container;
     private boolean closed;
+    private Runnable selectionChanged = () -> {};
 
     SshKeychain(Activity activity) {
         this.activity = activity;
@@ -160,6 +161,17 @@ final class SshKeychain implements AutoCloseable {
                 .setNegativeButton("Cancel", null).show();
     }
 
+    void onSelectionChanged(Runnable listener) {
+        selectionChanged = listener;
+    }
+
+    SshTerminalSession.KeySource savedKey(String id) {
+        for (SshKeyStore.Entry entry : entries) {
+            if (entry.id.equals(id)) return store.source(entry.id);
+        }
+        return null;
+    }
+
     void resetSelection() {
         select(null);
     }
@@ -169,7 +181,10 @@ final class SshKeychain implements AutoCloseable {
         selected = null;
         if (id == null) select(null);
         else if (entriesLoaded) resolvePendingKey();
-        else selector.setText("Loading saved SSH key…");
+        else {
+            selector.setText("Loading saved SSH key…");
+            selectionChanged.run();
+        }
     }
 
     String selectedKeyId() {
@@ -191,6 +206,7 @@ final class SshKeychain implements AutoCloseable {
         selected = null;
         selector.setText("Saved SSH key unavailable — choose a key");
         secret.setText("");
+        selectionChanged.run();
     }
 
     private void select(SshKeyStore.Entry entry) {
@@ -209,6 +225,7 @@ final class SshKeychain implements AutoCloseable {
             }
         }
         selector.setText(entry == null ? "Authentication: Password" : "SSH key: " + entry.label);
+        selectionChanged.run();
     }
 
     SshTerminalSession.KeySource selectedKey() {

@@ -8,7 +8,7 @@
     <application
         android:allowBackup="false"
         android:icon="@drawable/netcatty_icon"
-        android:label="Netcatty"
+        android:label="${appLabel}"
         android:theme="@style/Theme.Netcatty"
         android:usesCleartextTraffic="false">
         <provider android:name=".UpdateFileProvider"
