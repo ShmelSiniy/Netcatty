@@ -29,15 +29,26 @@ authentication** when opening a host and enter the key passphrase if required.
 Android protects imported keys with AndroidKeyStore. Key selection applies to
 that connection and keys stay on the device.
 
-Open more hosts from **Vaults** while terminals are running. Switch via the
-tabs or **Sessions**. The app keeps up to four sessions open. With two or more
-sessions, use **Split** to choose a second terminal. Use the layout button to
-place the panels side by side or one above the other, and drag the divider to
-resize them. The AI panel has its own layout button and resizable divider.
+The dock at the bottom of a terminal holds the sessions and the shortcut keys.
+Use the back button to return to the vaults, or **+** to open the host list
+while terminals are running. Switch sessions by tapping their pills or from
+**Sessions**, and close the active one with the x on its pill. The app keeps up
+to four sessions open.
+
+The row under the pills has icons for AI, snippets and paste, followed by the
+keys you picked. The grid button replaces the soft keyboard with the full key
+panel; press it again (now a keyboard icon) to get the keyboard back. **Back**
+closes the panel. **Customize** at the top of the panel chooses the keys shown
+in the row. `ctrl` and `alt` stay on until tapped again. Arrows, page up, page
+down and delete repeat while held.
+
+With two or more sessions, use the split icon in the panel to choose a second
+terminal. **Split layout** places the terminals side by side or one above the
+other, and the divider resizes them. **AI layout** does the same for the AI
+panel.
 
 A long press in a terminal selects text. Drag the handles to adjust the
-selection and use **Copy** or **Paste** in the floating menu. Terminal shortcuts
-include a keyboard button at the left of the shortcut bar.
+selection and use **Copy** or **Paste** in the floating menu.
 
 The app shows Linux server statistics, including CPU, RAM, load, disk usage and
 system-wide file descriptors. It detects the Linux distribution after connecting

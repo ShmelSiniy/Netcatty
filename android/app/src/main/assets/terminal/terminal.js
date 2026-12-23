@@ -33,48 +33,38 @@
   const fit = new FitAddon.FitAddon();
   terminal.loadAddon(fit);
   terminal.open(document.getElementById('terminal'));
-  // Keep the terminal textarea focused while tapping shortcuts so Android IMEs
-  // can finish composing text instead of discarding it when focus moves.
-  document.querySelector('.keys').addEventListener('pointerdown', event => {
-    if (event.target.closest('button')) event.preventDefault();
-  });
   const modifiers = { ctrl: false, alt: false };
-  function updateModifiers() {
-    for (const name of ['ctrl', 'alt']) {
-      document.getElementById(name).setAttribute('aria-pressed', String(modifiers[name]));
-    }
-  }
-  for (const name of ['ctrl', 'alt']) {
-    document.getElementById(name).addEventListener('click', () => {
-      modifiers[name] = !modifiers[name];
-      updateModifiers();
-      terminal.focus();
-    });
-  }
+  window.netcattyModifier = name => {
+    if (name !== 'ctrl' && name !== 'alt') return;
+    modifiers[name] = !modifiers[name];
+    NetcattyTerminal.modifiers(modifiers.ctrl, modifiers.alt);
+    terminal.focus();
+  };
   const suggestions = document.getElementById('suggestions');
   let typed = '';
   let tracking = true;
+  function suggestionsAllowed() {
+    return tracking && terminal.buffer.active.type === 'normal';
+  }
   function showSuggestions() {
     suggestions.replaceChildren();
-    if (tracking && typed.length >= 2 && typed.length <= 256) {
+    if (suggestionsAllowed()) {
       let snippets = [];
       try { snippets = JSON.parse(NetcattyTerminal.snippets()); } catch (_) { /* no saved snippets */ }
-      if (!Array.isArray(snippets)) snippets = [];
-      snippets.filter(item => item && typeof item.command === 'string'
-          && item.command.length > typed.length && item.command.length <= 4096
-          && !/[\\x00-\\x1f\\x7f]/.test(item.command) && item.command.startsWith(typed))
-        .slice(0, 3).forEach(item => {
+      window.netcattySuggestions.match(snippets, typed)
+        .forEach(item => {
           const button = document.createElement('button');
           button.type = 'button';
           button.textContent = (typeof item.label === 'string' ? item.label : 'Snippet') + ': ' + item.command;
           button.addEventListener('click', () => {
-            if (!tracking || !item.command.startsWith(typed)) return;
+            if (!suggestionsAllowed() || !item.command.startsWith(typed)) return;
             const remainder = item.command.slice(typed.length);
             NetcattyTerminal.input(remainder);
             typed = item.command;
             showSuggestions();
             terminal.focus();
           });
+          button.addEventListener('pointerdown', event => event.preventDefault());
           suggestions.appendChild(button);
         });
     }
@@ -97,23 +87,10 @@
     }
     if (applyModifiers && modifiers.alt) data = '\x1b' + data;
     NetcattyTerminal.input(data);
-    for (const char of data) {
-      if (char === '\\r' || char === '\\n' || char === '\\x03') {
-        typed = '';
-        tracking = true;
-      } else if (char === '\\x7f' || char === '\\b') {
-        if (tracking) typed = Array.from(typed).slice(0, -1).join('');
-      } else if (char < ' ' || char === '\\x7f') {
-        typed = '';
-        tracking = false;
-      } else if (tracking) {
-        typed += char;
-        if (typed.length > 256) { typed = ''; tracking = false; }
-      }
-    }
+    ({ typed, tracking } = window.netcattySuggestions.track({ typed, tracking }, data));
     showSuggestions();
-
   }
+  terminal.buffer.onBufferChange(showSuggestions);
   // Composition can already be in progress when the toolbar modifier is enabled.
   let composed = '';
   let handledComposition = false;
@@ -229,18 +206,22 @@
   };
   window.netcattyFocus = () => terminal.focus();
   window.netcattyPaste = text => { terminal.paste(text); terminal.focus(); };
-  window.netcattyKey = key => {
+  window.netcattyPress = (kind, value) => {
     if (composed && !handledComposition) {
       sendInput(composed, false);
       handledComposition = true;
     }
-    sendInput(key, false);
+    if (kind === 'key') {
+      const data = window.netcattyKeys.encodeKey(value, modifiers,
+        terminal.modes.applicationCursorKeysMode);
+      if (data) sendInput(data, false);
+    } else if (kind === 'text') {
+      sendInput(value);
+    } else if (kind === 'raw') {
+      sendInput(value, false);
+    }
     terminal.focus();
   };
-  document.querySelectorAll('[data-key]').forEach(button => {
-    button.addEventListener('click', () => window.netcattyKey(JSON.parse('"' + button.dataset.key + '"')));
-  });
-  document.getElementById('keyboard').addEventListener('click', () => terminal.focus());
   let frame;
   function refit() {
     cancelAnimationFrame(frame);
@@ -468,5 +449,6 @@
   if (window.visualViewport) window.visualViewport.addEventListener('resize', refit);
   if (window.ResizeObserver) new ResizeObserver(refit).observe(document.getElementById('terminal'));
   fit.fit();
+  NetcattyTerminal.palette(String(theme.background), String(theme.foreground), String(theme.cursor));
   NetcattyTerminal.ready();
 })();

@@ -66,10 +66,10 @@ public final class MainActivity extends Activity {
     private enum Page { HOSTS, KEYCHAIN, SNIPPETS, WORKSPACES, CATTY, AI_SETTINGS, SETTINGS }
     private Page page = Page.HOSTS;
     private LinearLayout workspace;
-    private LinearLayout terminalTabs;
-    private LinearLayout sessionTabs;
-    private Button splitButton;
-    private Button snippetsButton;
+    private TerminalDock dock;
+    private android.view.ViewTreeObserver.OnGlobalLayoutListener keyboardWatcher;
+    private boolean keyboardVisible;
+    private int keyboardHeight;
     private final Map<String, Connection> sessions = new LinkedHashMap<>();
     private static final int MAX_SESSIONS = 4;
     private volatile Connection activeSession;
@@ -96,15 +96,12 @@ public final class MainActivity extends Activity {
     private LinearLayout terminalStack;
     private LinearLayout terminalAi;
     private View aiDivider;
-    private Button aiToggle;
     private boolean aiOpen;
     private float aiWeight = 0.4f;
     private float terminalsWeight = 0.5f;
     private boolean aiSideBySide;
     private boolean terminalsSideBySide;
     private View terminalsDivider;
-    private Button aiLayoutButton;
-    private Button terminalLayoutButton;
     private TextView status;
     private TextView serverStatsView;
     private LinearLayout statusRow;
@@ -114,7 +111,6 @@ public final class MainActivity extends Activity {
     private EditText passwordField;
     private android.widget.CheckBox rememberKey;
     private Button connectButton;
-    private Button stopButton;
     private GitHubSyncPanel githubPanel;
     private ObjectSyncPanel webdavPanel;
     private ObjectSyncPanel s3Panel;
@@ -208,39 +204,7 @@ public final class MainActivity extends Activity {
         if (state != null && state.getBoolean(SHOW_SETTINGS)) page = Page.SETTINGS;
         root = column();
         root.setBackgroundColor(VaultStyle.backgroundColor(this));
-        root.setPadding(dp(6), 0, dp(6), dp(6));
 
-        terminalTabs = row();
-        terminalTabs.setPadding(dp(4), 0, dp(4), 0);
-        terminalTabs.addView(button("Vaults", this::showVault));
-        HorizontalScrollView tabScroll = new HorizontalScrollView(this);
-        tabScroll.setHorizontalScrollBarEnabled(false);
-        sessionTabs = row();
-        tabScroll.addView(sessionTabs);
-        terminalTabs.addView(tabScroll, new LinearLayout.LayoutParams(0, -2, 1));
-        aiToggle = button("AI", this::toggleTerminalAi);
-        terminalTabs.addView(aiToggle);
-        aiLayoutButton = button("⇄", () -> { aiSideBySide = !aiSideBySide; updateAiSplit(); });
-        aiLayoutButton.setContentDescription("Change AI split direction");
-        aiLayoutButton.setMinWidth(0);
-        aiLayoutButton.setMinimumWidth(dp(40));
-        aiLayoutButton.setPadding(dp(6), 0, dp(6), 0);
-        terminalTabs.addView(aiLayoutButton);
-        snippetsButton = button("Snippets", this::showTerminalSnippets);
-        terminalTabs.addView(snippetsButton);
-        splitButton = button("Split", this::changeSplit);
-        terminalTabs.addView(splitButton);
-        terminalLayoutButton = button("⇄", () -> { terminalsSideBySide = !terminalsSideBySide; updateSessionViews(); });
-        terminalLayoutButton.setContentDescription("Change terminal split direction");
-        terminalLayoutButton.setMinWidth(0);
-        terminalLayoutButton.setMinimumWidth(dp(40));
-        terminalLayoutButton.setPadding(dp(6), 0, dp(6), 0);
-        terminalTabs.addView(terminalLayoutButton);
-        stopButton = button("Close", () -> {
-            if (activeSession != null) closeSession(activeSession);
-        });
-        terminalTabs.addView(stopButton);
-        root.addView(terminalTabs);
         statusRow = row();
         status = label("", 12);
         status.setPadding(dp(12), dp(4), dp(8), dp(4));
@@ -258,7 +222,7 @@ public final class MainActivity extends Activity {
         statsScroll.addView(serverStatsView, new android.widget.FrameLayout.LayoutParams(
                 android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
         statusRow.addView(statsScroll, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(statusRow, new LinearLayout.LayoutParams(-1, -2));
+        root.addView(statusRow, insetParams(-2, 0, 0));
         statusRow.setVisibility(View.GONE);
         status.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
@@ -268,9 +232,12 @@ public final class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable value) {}
         });
         workspace = row();
-        root.addView(workspace, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(workspace, insetParams(0, 1, dp(6)));
         terminalStack = column();
-        root.addView(terminalStack, new LinearLayout.LayoutParams(-1, 0, 1));
+        root.addView(terminalStack, insetParams(0, 1, 0));
+        dock = new TerminalDock(this, dockListener());
+        dock.setVisibility(View.GONE);
+        root.addView(dock, new LinearLayout.LayoutParams(-1, -2));
         terminalAi = column();
         terminalStack.addView(terminalAi, new LinearLayout.LayoutParams(-1, 0, aiWeight));
         aiDivider = new View(this);
@@ -430,6 +397,8 @@ public final class MainActivity extends Activity {
         setContentView(root);
         root.setFocusableInTouchMode(true);
         root.requestFocus();
+        keyboardWatcher = this::watchKeyboard;
+        root.getViewTreeObserver().addOnGlobalLayoutListener(keyboardWatcher);
         updater = new AppUpdater(this);
         if (state == null) updater.check(false);
     }
@@ -1427,6 +1396,13 @@ public final class MainActivity extends Activity {
             }
         };
         item.web = web;
+        web.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                    && split && activeSession != item) {
+                showSession(item, false);
+            }
+            return false;
+        });
         web.setBackgroundColor(TERMINAL_BACKGROUND);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setAllowFileAccess(false);
@@ -1455,14 +1431,122 @@ public final class MainActivity extends Activity {
 
     private View terminalPaneTitle(Connection item) {
         LinearLayout strip = row();
-        strip.setBackgroundColor(VaultStyle.surface(this));
-        Button name = button(item.title(), () -> showSession(item));
-        name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        name.setMaxLines(1);
+        TextView name = label(item.title(), 13);
+        name.setGravity(Gravity.CENTER_VERTICAL);
+        name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
-        strip.addView(name, new LinearLayout.LayoutParams(0, dp(48), 1));
-        strip.addView(button("Close", () -> closeSession(item)));
+        name.setPadding(dp(10), 0, dp(8), 0);
+        name.setClickable(true);
+        name.setFocusable(true);
+        name.setOnClickListener(view -> showSession(item));
+        strip.addView(name, new LinearLayout.LayoutParams(0, dp(32), 1));
+        android.widget.ImageButton close = new android.widget.ImageButton(this);
+        close.setImageResource(R.drawable.dock_close);
+        close.setScaleType(ImageView.ScaleType.CENTER);
+        close.setBackgroundColor(0);
+        close.setPadding(0, 0, 0, 0);
+        close.setContentDescription("Close " + item.title());
+        close.setOnClickListener(view -> closeSession(item));
+        strip.addView(close, new LinearLayout.LayoutParams(dp(40), dp(32)));
+        item.titleName = name;
+        item.titleClose = close;
         return strip;
+    }
+
+    private void stylePaneTitle(Connection item) {
+        if (item.view == null) return;
+        int text = TerminalDock.textColor(item.paletteBackground, item.paletteForeground);
+        item.view.getChildAt(0).setBackgroundColor(
+                TerminalDock.stripColor(item.paletteBackground, item.paletteForeground));
+        item.titleName.setTextColor(item == activeSession ? item.paletteAccent : text);
+        item.titleClose.setImageTintList(ColorStateList.valueOf(text));
+    }
+
+    private LinearLayout.LayoutParams insetParams(int height, float weight, int bottom) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, height, weight);
+        params.setMargins(dp(6), 0, dp(6), bottom);
+        return params;
+    }
+
+    private TerminalDock.Listener dockListener() {
+        return new TerminalDock.Listener() {
+            @Override public void back() { showVault(); }
+            @Override public void add() {
+                page = Page.HOSTS;
+                editing = false;
+                renderWorkspace();
+                showVault();
+            }
+            @Override public void openSession(String id) { showSession(sessions.get(id)); }
+            @Override public void closeSession(String id) {
+                Connection item = sessions.get(id);
+                if (item != null) MainActivity.this.closeSession(item);
+            }
+            @Override public void key(TerminalKeys.Key key) { sendKey(key); }
+            @Override public void ai() { toggleTerminalAi(); }
+            @Override public void aiLayout() {
+                aiSideBySide = !aiSideBySide;
+                updateAiSplit();
+            }
+            @Override public void snippets() { showTerminalSnippets(); }
+            @Override public void paste() {
+                Connection item = activeSession;
+                if (item != null) pasteInto(item);
+            }
+            @Override public void split() { changeSplit(); }
+            @Override public void splitLayout() {
+                terminalsSideBySide = !terminalsSideBySide;
+                updateSessionViews();
+            }
+            @Override public void panelOpened() {
+                hideKeyboard();
+                Connection item = activeSession;
+                if (item != null && item.ownsWeb() && !item.ended) item.web.requestFocus();
+            }
+            @Override public void keyboardRequested() {
+                if (activeSession != null) focusTerminal(activeSession);
+            }
+        };
+    }
+
+    private void sendKey(TerminalKeys.Key key) {
+        Connection item = activeSession;
+        if (item == null || !item.ownsWeb() || !item.ready || item.ended) return;
+        if (!item.web.hasFocus()) item.web.requestFocus();
+        String script = key.kind == TerminalKeys.Kind.MODIFIER
+                ? "window.netcattyModifier(" + JSONObject.quote(key.value) + ")"
+                : "window.netcattyPress(" + JSONObject.quote(key.kind.name().toLowerCase(Locale.ROOT))
+                        + "," + JSONObject.quote(key.value) + ")";
+        item.web.evaluateJavascript(script, null);
+    }
+
+    private void pasteInto(Connection item) {
+        if (!item.ownsWeb() || !item.web.isShown() || !item.ready || item.ended) return;
+        ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return;
+        CharSequence text = clip.getItemAt(0).coerceToText(this);
+        if (text != null) {
+            item.web.evaluateJavascript("window.netcattyPaste("
+                    + JSONObject.quote(text.toString()) + ")", null);
+        }
+    }
+
+    private void watchKeyboard() {
+        View decor = getWindow().getDecorView();
+        android.graphics.Rect frame = new android.graphics.Rect();
+        decor.getWindowVisibleDisplayFrame(frame);
+        int[] location = new int[2];
+        decor.getLocationOnScreen(location);
+        android.view.WindowInsets insets = decor.getRootWindowInsets();
+        int navigation = insets == null ? 0 : insets.getStableInsetBottom();
+        int covered = location[1] + decor.getHeight() - frame.bottom - navigation;
+        boolean visible = covered > dp(120);
+        if (visible) {
+            keyboardHeight = covered;
+            if (!keyboardVisible) dock.closePanel();
+        }
+        keyboardVisible = visible;
+        dock.setPanelSize(keyboardHeight, root.getHeight() + (visible ? covered : 0));
     }
 
     private void showVault() {
@@ -1478,8 +1562,12 @@ public final class MainActivity extends Activity {
     }
 
     private void showSession(Connection item) {
+        showSession(item, true);
+    }
+
+    private void showSession(Connection item, boolean resetKeyboard) {
         if (item == null || !sessions.containsKey(item.id)) return;
-        if (activeSession != item) hideKeyboard();
+        if (resetKeyboard && activeSession != item) hideKeyboard();
         if (split && splitPartner == item) {
             splitPartner = activeSession;
             split = splitPartner != null;
@@ -1492,7 +1580,9 @@ public final class MainActivity extends Activity {
         status.setText(item.message);
         serverStatsView.setText(item.serverStats);
         updateSessionViews();
-        if (item.ready) focusTerminal(item);
+        if (!item.ready) return;
+        if (resetKeyboard) focusTerminal(item);
+        else if (item.ownsWeb() && !item.ended) item.web.evaluateJavascript("window.netcattyFocus()", null);
     }
 
     private void changeSplit() {
@@ -1561,9 +1651,20 @@ public final class MainActivity extends Activity {
         float weight = visible ? 1f - aiWeight : 1f;
         terminalView.setLayoutParams(aiSideBySide ? new LinearLayout.LayoutParams(0, -1, weight)
                 : new LinearLayout.LayoutParams(-1, 0, weight));
-        aiToggle.setText(visible ? "Hide AI" : "AI");
-        aiLayoutButton.setVisibility(visible ? View.VISIBLE : View.GONE);
-        aiLayoutButton.setText(aiSideBySide ? "⇵" : "⇄");
+        dock.setState(visible, split, sessions.size() > 1);
+    }
+
+    private void renderDock() {
+        for (Connection item : sessions.values()) stylePaneTitle(item);
+        Connection active = activeSession;
+        if (active == null) return;
+        dock.setPalette(active.paletteBackground, active.paletteForeground, active.paletteAccent);
+        dock.setModifiers(active.ctrl, active.alt);
+        List<TerminalDock.Session> items = new ArrayList<>();
+        for (Connection item : sessions.values()) {
+            items.add(new TerminalDock.Session(item.id, item.title()));
+        }
+        dock.setSessions(items, active.id);
     }
 
     private void applyTerminalSplitSizes() {
@@ -1587,26 +1688,11 @@ public final class MainActivity extends Activity {
             split = false;
             splitPartner = null;
         }
-        terminalTabs.setVisibility(showing ? View.VISIBLE : View.GONE);
+        dock.setVisibility(showing ? View.VISIBLE : View.GONE);
+        if (!showing) dock.closePanel();
         workspace.setVisibility(showing ? View.GONE : View.VISIBLE);
         terminalStack.setVisibility(showing ? View.VISIBLE : View.GONE);
         updateAiSplit();
-        snippetsButton.setVisibility(showing ? View.VISIBLE : View.GONE);
-        stopButton.setVisibility(showing && !split ? View.VISIBLE : View.GONE);
-        splitButton.setVisibility(showing && canSplit ? View.VISIBLE : View.GONE);
-        splitButton.setText(split ? "Unsplit" : "Split");
-        sessionTabs.removeAllViews();
-        for (Connection item : sessions.values()) {
-            Button tab = button(item.title(), () -> showSession(item));
-            tab.setMaxWidth(dp(190));
-            tab.setMaxLines(1);
-            tab.setEllipsize(TextUtils.TruncateAt.END);
-            tab.setSelected(item == activeSession);
-            if (item == activeSession) {
-                tab.setBackground(VaultStyle.background(this, VaultStyle.selected(this), VaultStyle.border(this), 6));
-            }
-            sessionTabs.addView(tab);
-        }
         terminalView.setOrientation(terminalsSideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         terminalView.removeView(terminalsDivider);
         if (split) {
@@ -1624,8 +1710,7 @@ public final class MainActivity extends Activity {
             }
         }
         applyTerminalSplitSizes();
-        terminalLayoutButton.setVisibility(showing && split ? View.VISIBLE : View.GONE);
-        terminalLayoutButton.setText(terminalsSideBySide ? "⇵" : "⇄");
+        renderDock();
         connectButton.setEnabled(sessions.size() < MAX_SESSIONS);
         refreshWorkspacePanel();
     }
@@ -1644,6 +1729,7 @@ public final class MainActivity extends Activity {
         item.web.requestFocus();
         item.web.evaluateJavascript("window.netcattyFocus()", ignored -> {
             if (activeSession != item || !item.ownsWeb() || item.ended) return;
+            if (dock.isPanelOpen()) return;
             InputMethodManager keyboard = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             keyboard.showSoftInput(item.web, InputMethodManager.SHOW_IMPLICIT);
         });
@@ -1698,7 +1784,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (activeSession != null) showVault();
+        if (activeSession != null && dock.isPanelOpen()) dock.closePanel();
+        else if (activeSession != null) showVault();
         else if (editing || page != Page.HOSTS) {
             hideKeyboard();
             passwordField.setText("");
@@ -1710,6 +1797,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
+        if (keyboardWatcher != null) root.getViewTreeObserver().removeOnGlobalLayoutListener(keyboardWatcher);
         if (updater != null) updater.close();
         githubPanel.close();
         webdavPanel.close();
@@ -1790,15 +1878,25 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void pasteText() {
+            ui.post(() -> pasteInto(owner));
+        }
+
+        @JavascriptInterface public void modifiers(boolean ctrl, boolean alt) {
             ui.post(() -> {
-                if (!owner.ownsWeb() || !owner.web.isShown() || !owner.ready || owner.ended) return;
-                ClipData clip = getSystemService(ClipboardManager.class).getPrimaryClip();
-                if (clip == null || clip.getItemCount() == 0) return;
-                CharSequence text = clip.getItemAt(0).coerceToText(MainActivity.this);
-                if (text != null) {
-                    owner.web.evaluateJavascript("window.netcattyPaste("
-                            + JSONObject.quote(text.toString()) + ")", null);
-                }
+                if (!owner.ownsWeb()) return;
+                owner.ctrl = ctrl;
+                owner.alt = alt;
+                if (activeSession == owner) dock.setModifiers(ctrl, alt);
+            });
+        }
+
+        @JavascriptInterface public void palette(String background, String foreground, String cursor) {
+            ui.post(() -> {
+                if (!owner.ownsWeb()) return;
+                owner.paletteBackground = parseColor(background, TerminalDock.BACKGROUND);
+                owner.paletteForeground = parseColor(foreground, TerminalDock.FOREGROUND);
+                owner.paletteAccent = parseColor(cursor, TerminalDock.ACCENT);
+                renderDock();
             });
         }
 
@@ -1842,6 +1940,11 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static int parseColor(String value, int fallback) {
+        if (value == null || !value.matches("#[0-9a-fA-F]{6}")) return fallback;
+        return 0xff000000 | Integer.parseInt(value.substring(1), 16);
+    }
+
     private final class Connection implements SshTerminalSession.Listener {
         final String id = UUID.randomUUID().toString();
         final Profile profile;
@@ -1853,6 +1956,13 @@ public final class MainActivity extends Activity {
         String serverStats = "";
         LinearLayout view;
         WebView web;
+        TextView titleName;
+        android.widget.ImageButton titleClose;
+        int paletteBackground = TerminalDock.BACKGROUND;
+        int paletteForeground = TerminalDock.FOREGROUND;
+        int paletteAccent = TerminalDock.ACCENT;
+        boolean ctrl;
+        boolean alt;
         AlertDialog trustDialog;
         int columns = 80;
         int rows = 24;
