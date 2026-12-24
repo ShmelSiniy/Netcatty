@@ -1186,16 +1186,31 @@ public final class MainActivity extends Activity {
                 .setNeutralButton("Delete", (dialog, which) -> {
                     JSONArray saved = profiles();
                     java.util.Set<String> removed = hiddenImportedHosts();
+                    int opened = selectedLocalIndex;
+                    boolean openedRemoved = false;
                     for (int i = selected.length - 1; i >= 0; i--) {
                         if (!selected[i]) continue;
                         String id = ids.get(i);
                         forgetCredentials(choices.get(i));
-                        if (id.startsWith("local:")) saved.remove(Integer.parseInt(id.substring(6)));
-                        else removed.add(id.substring(3));
+                        if (id.startsWith("local:")) {
+                            int position = Integer.parseInt(id.substring(6));
+                            saved.remove(position);
+                            if (position == opened) openedRemoved = true;
+                            else if (position < opened) selectedLocalIndex--;
+                        } else {
+                            removed.add(id.substring(3));
+                            if (id.substring(3).equals(selectedImportedId)) openedRemoved = true;
+                        }
                     }
                     storeProfiles(saved);
                     getPreferences(MODE_PRIVATE).edit().putStringSet("hidden_imported_hosts", removed).apply();
-                    updateHostList();
+                    if (openedRemoved) {
+                        selectedLocalIndex = -1;
+                        selectedImportedId = null;
+                        editing = false;
+                        passwordField.setText("");
+                        renderWorkspace();
+                    } else updateHostList();
                 })
                 .setDestructive(android.content.DialogInterface.BUTTON_NEUTRAL)
                 .create();

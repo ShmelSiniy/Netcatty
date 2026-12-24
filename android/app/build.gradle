@@ -25,7 +25,7 @@ android {
         applicationId 'io.github.shmelsiniy.netcatty.android'
         minSdk 26
         targetSdk 34
-        versionCode 34
+        versionCode 35
         versionName '0.9.2'
         manifestPlaceholders = [appLabel: 'Netcatty']
         buildConfigField 'String', 'GITHUB_OAUTH_CLIENT_ID', '"' + githubClientId + '"'
