@@ -80,17 +80,11 @@ final class AiPanel implements AutoCloseable {
         form.addView(label("AI providers", 17, true));
         form.addView(label("API format", 14, true));
         apiFormat = new android.widget.Spinner(activity);
-        android.widget.ArrayAdapter<String> formats = new android.widget.ArrayAdapter<>(activity,
-                android.R.layout.simple_spinner_item, new String[]{"OpenAI compatible", "Anthropic Messages"});
-        formats.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        apiFormat.setAdapter(formats);
+        styleSpinner(apiFormat, "OpenAI compatible", "Anthropic Messages");
         form.addView(apiFormat);
         form.addView(label("Reasoning effort", 14, true));
         reasoning = new android.widget.Spinner(activity);
-        android.widget.ArrayAdapter<String> levels = new android.widget.ArrayAdapter<>(activity,
-                android.R.layout.simple_spinner_item, new String[]{"Provider default", "Low", "Medium", "High"});
-        levels.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        reasoning.setAdapter(levels);
+        styleSpinner(reasoning, "Provider default", "Low", "Medium", "High");
         form.addView(reasoning);
         form.addView(label("Use provider default if your model does not support these options. Anthropic levels use extended thinking budgets; support depends on the provider and model.", 13, false));
         form.addView(label("Use a trusted HTTPS provider. Settings are encrypted on this device.", 13, false));
@@ -118,10 +112,7 @@ final class AiPanel implements AutoCloseable {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         chat.addView(status);
         agentMode = new android.widget.Spinner(activity);
-        android.widget.ArrayAdapter<String> modes = new android.widget.ArrayAdapter<>(activity,
-                android.R.layout.simple_spinner_item, new String[]{"Observer", "Confirm", "Auto"});
-        modes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        agentMode.setAdapter(modes);
+        styleSpinner(agentMode, "Observer", "Confirm", "Auto");
         agentMode.setSelection(AgentPolicy.Mode.CONFIRM.ordinal());
         agentMode.setContentDescription("AI permission mode");
         agentMode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
@@ -176,6 +167,38 @@ final class AiPanel implements AutoCloseable {
         showChat();
     }
 
+    private void styleSpinner(android.widget.Spinner spinner, String... names) {
+        android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<String>(activity,
+                android.R.layout.simple_spinner_item, names) {
+            @Override public View getView(int position, View reused, android.view.ViewGroup parent) {
+                TextView item = (TextView) super.getView(position, reused, parent);
+                item.setText(getItem(position) + "  \u25be");
+                item.setTextSize(15);
+                item.setTextColor(VaultStyle.text(activity));
+                item.setPadding(0, 0, 0, 0);
+                return item;
+            }
+
+            @Override public View getDropDownView(int position, View reused, android.view.ViewGroup parent) {
+                TextView item = (TextView) super.getDropDownView(position, reused, parent);
+                boolean selected = spinner.getSelectedItemPosition() == position;
+                item.setTextColor(selected ? VaultStyle.accent(activity) : VaultStyle.text(activity));
+                item.setBackgroundColor(selected ? VaultStyle.selected(activity) : android.graphics.Color.TRANSPARENT);
+                item.setMinHeight(dp(activity, 48));
+                return item;
+            }
+        };
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        spinner.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf((VaultStyle.accent(activity) & 0x00FFFFFF) | 0x33000000),
+                background(activity, VaultStyle.control(activity), VaultStyle.border(activity), 8), null));
+        spinner.setPopupBackgroundDrawable(background(activity, VaultStyle.control(activity),
+                VaultStyle.border(activity), 12));
+        spinner.setMinimumHeight(dp(activity, 48));
+        spinner.setPadding(dp(activity, 12), 0, dp(activity, 12), 0);
+    }
+
     View getView() { return view; }
 
     private void setMode(AgentPolicy.Mode mode) {
@@ -185,9 +208,8 @@ final class AiPanel implements AutoCloseable {
     }
 
     private void confirmAuto() {
-        android.app.AlertDialog[] shown = new android.app.AlertDialog[1];
         boolean[] accepted = new boolean[1];
-        shown[0] = new android.app.AlertDialog.Builder(activity)
+        new VaultDialog.Builder(activity)
                 .setTitle("Enable Auto mode?")
                 .setMessage("Terminal output and command results are sent to the AI provider and can contain "
                         + "prompt injection. In Auto mode the AI runs commands without asking you. "
@@ -196,8 +218,7 @@ final class AiPanel implements AutoCloseable {
                 .setPositiveButton("Enable Auto", (d, which) -> { accepted[0] = true; setMode(AgentPolicy.Mode.AUTO); })
                 .setNegativeButton("Cancel", null)
                 .setOnDismissListener(d -> { if (!accepted[0]) setMode(AgentPolicy.Mode.CONFIRM); })
-                .create();
-        shown[0].show();
+                .show();
     }
 
     void onTerminalChanged(String sessionId) {

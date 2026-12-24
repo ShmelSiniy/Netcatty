@@ -1,7 +1,6 @@
 package io.github.shmelsiniy.netcatty.android;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -51,7 +50,7 @@ final class GitHubSyncPanel implements AutoCloseable {
     private final SyncedDataStore tokenStore;
     private Future<?> running;
     private int authorizationAttempt;
-    private AlertDialog dialog;
+    private VaultDialog dialog;
     private boolean blocked;
     private boolean closed;
 
@@ -85,6 +84,7 @@ final class GitHubSyncPanel implements AutoCloseable {
             status.setText("Disconnected from GitHub.");
             updateButtons();
         }, false);
+        VaultStyle.makeDestructive(disconnect);
         updateButtons();
     }
 
@@ -123,7 +123,7 @@ final class GitHubSyncPanel implements AutoCloseable {
                 && activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             if (activity.shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS)) {
-                new AlertDialog.Builder(activity)
+                new VaultDialog.Builder(activity)
                         .setMessage("Allow notifications to return to Netcatty after GitHub sign-in. You can also return manually.")
                         .setPositiveButton("Continue", (dialog, which) -> activity.requestPermissions(
                                 new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_REQUEST))
@@ -210,10 +210,21 @@ final class GitHubSyncPanel implements AutoCloseable {
     }
 
     private void showActivation(String userCode) {
-        AlertDialog activation = new AlertDialog.Builder(activity)
+        TextView code = new TextView(activity);
+        code.setText(userCode);
+        code.setTextSize(30);
+        code.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
+        code.setTextColor(VaultStyle.text(activity));
+        code.setGravity(android.view.Gravity.CENTER);
+        code.setTextIsSelectable(true);
+        int space = VaultStyle.dp(activity, 12);
+        code.setPadding(space, space, space, space);
+        code.setBackground(VaultStyle.background(activity, VaultStyle.control(activity), VaultStyle.border(activity), 10));
+        VaultDialog activation = new VaultDialog.Builder(activity)
                 .setTitle("Activate GitHub")
-                .setMessage("Open GitHub, sign in with the account used on your PC, and enter this code.\n\n"
-                        + userCode + "\n\nReturn here after approving access.")
+                .setMessage("Open GitHub, sign in with the account used on your PC, and enter this code. "
+                        + "Return here after approving access.")
+                .setView(code)
                 .setPositiveButton("Open GitHub", null)
                 .setNeutralButton("Copy code", null)
                 .setNegativeButton("Cancel", (ignored, which) -> cancelAuthorization())
@@ -221,7 +232,7 @@ final class GitHubSyncPanel implements AutoCloseable {
         dialog = activation;
         activation.setOnCancelListener(ignored -> cancelAuthorization());
         activation.show();
-        activation.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        activation.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
             try {
                 Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(ACTIVATION))
                         .addCategory(Intent.CATEGORY_BROWSABLE)
@@ -231,7 +242,7 @@ final class GitHubSyncPanel implements AutoCloseable {
                 activation.setMessage("Visit " + ACTIVATION + " in a browser and enter " + userCode + ".");
             }
         });
-        activation.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+        activation.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener(v -> {
             ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
             if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("GitHub activation code", userCode));
         });
@@ -318,22 +329,13 @@ final class GitHubSyncPanel implements AutoCloseable {
     }
 
     private void prompt(String title, String explanation, String action, Input handler) {
-        LinearLayout content = new LinearLayout(activity);
-        content.setOrientation(LinearLayout.VERTICAL);
-        int padding = VaultStyle.dp(activity, 24);
-        content.setPadding(padding, VaultStyle.dp(activity, 12), padding, 0);
-        TextView description = new TextView(activity);
-        description.setText(explanation);
-        description.setTextColor(VaultStyle.muted(activity));
-        content.addView(description);
         EditText field = new EditText(activity);
         field.setSingleLine(true);
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         field.setSaveEnabled(false);
         field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         VaultStyle.styleField(field);
-        content.addView(field);
-        AlertDialog prompt = new AlertDialog.Builder(activity).setTitle(title).setView(content)
+        VaultDialog prompt = new VaultDialog.Builder(activity).setTitle(title).setMessage(explanation).setView(field)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton(action, (ignored, which) -> {
                     char[] value = new char[field.length()];

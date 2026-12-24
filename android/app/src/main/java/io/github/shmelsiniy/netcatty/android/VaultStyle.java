@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 
 /** Configuration-aware desktop palette and native controls. */
@@ -89,6 +90,27 @@ final class VaultStyle {
         button.setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 8));
         button.setOnClickListener(v -> action.run());
         return button;
+    }
+
+    static void makeDestructive(Button button) {
+        Context context = button.getContext();
+        boolean dark = isDark(context);
+        int[] disabled = {-android.R.attr.state_enabled};
+        int[] normal = {};
+        button.setTextColor(new ColorStateList(new int[][] {disabled, normal},
+                new int[] {muted(context), dark ? 0xFF101A24 : Color.WHITE}));
+        StateListDrawable fill = new StateListDrawable();
+        fill.addState(disabled, background(context, backgroundColor(context), border(context), 8));
+        fill.addState(normal, background(context, dark ? 0xFFF87171 : 0xFFC62828, Color.TRANSPARENT, 14));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33000000), fill, null));
+        button.setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 8));
+    }
+
+    static void styleCheckBox(CheckBox box) {
+        Context context = box.getContext();
+        box.setButtonTintList(new ColorStateList(
+                new int[][] {new int[] {android.R.attr.state_checked}, new int[0]},
+                new int[] {accent(context), muted(context)}));
     }
 
     static void styleField(EditText field) {

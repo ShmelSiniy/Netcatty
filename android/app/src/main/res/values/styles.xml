@@ -8,4 +8,14 @@
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowBackground">#E7EAEE</item>
     </style>
+    <style name="Theme.Netcatty.Dialog" parent="android:style/Theme.Material.Light.Dialog">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#0FB77F</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowMinWidthMajor">0%</item>
+        <item name="android:windowMinWidthMinor">0%</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.6</item>
+    </style>
 </resources>

@@ -1,6 +1,5 @@
 package io.github.shmelsiniy.netcatty.android;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
@@ -79,7 +78,7 @@ final class TerminalDock extends LinearLayout {
     private int foreground = FOREGROUND;
     private int accent = ACCENT;
     private int panelHeight;
-    private AlertDialog dialog;
+    private VaultDialog dialog;
     private HorizontalScrollView sessionScroll;
     private LinearLayout pills;
     private ImageButton toggle;
@@ -577,7 +576,7 @@ final class TerminalDock extends LinearLayout {
                     : key.label + "  \u00b7  " + key.description;
             checked[i] = selected.contains(key.id);
         }
-        dialog = new AlertDialog.Builder(getContext())
+        dialog = new VaultDialog.Builder(getContext())
                 .setTitle("Customize keys")
                 .setMultiChoiceItems(names, checked, (ignored, index, value) -> checked[index] = value)
                 .setPositiveButton("Save", (ignored, which) -> {

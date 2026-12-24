@@ -1,7 +1,6 @@
 package io.github.shmelsiniy.netcatty.android;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -39,7 +38,7 @@ final class AppUpdater implements AutoCloseable {
     private volatile boolean closed;
     private boolean busy;
     private boolean awaitingPermission;
-    private AlertDialog progress;
+    private VaultDialog progress;
 
     AppUpdater(Activity activity) { this.activity = activity; }
 
@@ -90,34 +89,12 @@ final class AppUpdater implements AutoCloseable {
     }
 
     private void showUpdate(String version, String url) {
-        android.widget.LinearLayout content = new android.widget.LinearLayout(activity);
-        content.setOrientation(android.widget.LinearLayout.VERTICAL);
-        int padding = VaultStyle.dp(activity, 24);
-        content.setPadding(padding, padding, padding, padding);
-        content.setBackground(VaultStyle.glass(activity, true));
-
-        android.widget.TextView heading = new android.widget.TextView(activity);
-        heading.setText("Update available");
-        heading.setTextSize(22);
-        heading.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
-        heading.setTextColor(VaultStyle.text(activity));
-        content.addView(heading);
-
-        android.widget.TextView detail = new android.widget.TextView(activity);
-        detail.setText("Netcatty " + BuildConfig.VERSION_NAME + "  →  " + version
-                + "\n\nDownload the update and install it with Android?");
-        detail.setTextSize(15);
-        detail.setTextColor(VaultStyle.muted(activity));
-        detail.setPadding(0, VaultStyle.dp(activity, 12), 0, VaultStyle.dp(activity, 16));
-        content.addView(detail);
-
-        AlertDialog dialog = new AlertDialog.Builder(activity).setView(content).create();
-        content.addView(VaultStyle.button(activity, "Download and install", () -> {
-            dialog.dismiss();
-            download(url);
-        }, true));
-        content.addView(VaultStyle.button(activity, "Later", dialog::dismiss, false));
-        dialog.show();
+        new VaultDialog.Builder(activity).setTitle("Update available")
+                .setMessage("Netcatty " + BuildConfig.VERSION_NAME + "  \u2192  " + version
+                        + "\n\nDownload the update and install it with Android?")
+                .setPositiveButton("Download and install", (dialog, which) -> download(url))
+                .setNegativeButton("Later", null)
+                .show();
     }
 
     private void download(String url) {
@@ -167,7 +144,7 @@ final class AppUpdater implements AutoCloseable {
         if (closed) return;
         if (!activity.getPackageManager().canRequestPackageInstalls()) {
             awaitingPermission = true;
-            new AlertDialog.Builder(activity).setTitle("Allow installation")
+            new VaultDialog.Builder(activity).setTitle("Allow installation")
                     .setMessage("Allow Netcatty to install updates in Android settings, then return to the app.")
                     .setNegativeButton("Cancel", (dialog, which) -> awaitingPermission = false)
                     .setPositiveButton("Settings", (dialog, which) -> {
@@ -271,7 +248,9 @@ final class AppUpdater implements AutoCloseable {
     }
 
     private void showProgress(String text) {
-        progress = new AlertDialog.Builder(activity).setMessage(text).setCancelable(false).show();
+        android.widget.ProgressBar spinner = new android.widget.ProgressBar(activity);
+        spinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(VaultStyle.accent(activity)));
+        progress = new VaultDialog.Builder(activity).setMessage(text).setView(spinner).setCancelable(false).show();
     }
 
     private void dismissProgress() {
@@ -280,7 +259,7 @@ final class AppUpdater implements AutoCloseable {
     }
 
     private void message(String title, String text) {
-        new AlertDialog.Builder(activity).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
+        new VaultDialog.Builder(activity).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
     }
 
     @Override public void close() {

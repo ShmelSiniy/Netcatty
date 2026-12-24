@@ -1,7 +1,6 @@
 package io.github.shmelsiniy.netcatty.android;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Intent;
@@ -73,13 +72,15 @@ final class SshKeychain implements AutoCloseable {
             details.addView(text(entry.label, 16));
             details.addView(text(entry.type, 13));
             row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
-            row.addView(VaultStyle.button(activity, "Remove", () -> confirmRemove(entry), false));
+            Button remove = VaultStyle.button(activity, "Remove", () -> confirmRemove(entry), false);
+            VaultStyle.makeDestructive(remove);
+            row.addView(remove);
             container.addView(row);
         }
     }
 
     private void confirmRemove(SshKeyStore.Entry entry) {
-        new AlertDialog.Builder(activity).setTitle("Remove " + entry.label + "?")
+        new VaultDialog.Builder(activity).setTitle("Remove " + entry.label + "?")
                 .setMessage("This deletes the local copy. The original file stays in place.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Remove", (dialog, which) -> worker.execute(() -> {
@@ -89,7 +90,7 @@ final class SshKeychain implements AutoCloseable {
                     } catch (Exception failure) {
                         report("Could not remove the SSH key.");
                     }
-                })).show();
+                })).setDestructive(android.content.DialogInterface.BUTTON_POSITIVE).show();
     }
 
     private void pick() {
@@ -116,7 +117,7 @@ final class SshKeychain implements AutoCloseable {
         name.setHint("Key name");
         name.setFilters(new InputFilter[] { new InputFilter.LengthFilter(80) });
         VaultStyle.styleField(name);
-        new AlertDialog.Builder(activity).setTitle("Import SSH private key")
+        new VaultDialog.Builder(activity).setTitle("Import SSH private key")
                 .setMessage("Choose an OpenSSH, PEM, or PuTTY PPK private key. Encrypted keys require a passphrase when connecting.")
                 .setView(name).setNegativeButton("Cancel", null)
                 .setPositiveButton("Import", (dialog, which) -> {
@@ -155,7 +156,7 @@ final class SshKeychain implements AutoCloseable {
         String[] names = new String[options.size() + 1];
         names[0] = "Password";
         for (int i = 0; i < options.size(); i++) names[i + 1] = options.get(i).label;
-        new AlertDialog.Builder(activity).setTitle("SSH authentication")
+        new VaultDialog.Builder(activity).setTitle("SSH authentication")
                 .setItems(names, (dialog, index) -> select(index == 0 ? null : options.get(index - 1)))
                 .setNeutralButton("Import key", (dialog, which) -> pick())
                 .setNegativeButton("Cancel", null).show();

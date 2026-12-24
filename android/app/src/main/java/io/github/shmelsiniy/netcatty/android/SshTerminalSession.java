@@ -66,6 +66,7 @@ public final class SshTerminalSession implements AutoCloseable {
     private volatile ChannelShell shell;
     private volatile Thread worker;
     private volatile int[] size;
+    private volatile boolean remoteShellExited;
     private final java.util.concurrent.ScheduledExecutorService stats = Executors.newSingleThreadScheduledExecutor();
 
     private final String promptNonce;
@@ -84,6 +85,8 @@ public final class SshTerminalSession implements AutoCloseable {
 
     /** Per-session secret that OSC 133 A/B markers must carry (nc=NONCE) to count as shell readiness. */
     String promptNonce() { return promptNonce; }
+
+    boolean endedByRemoteShell() { return remoteShellExited; }
 
     public void connect(String host, int port, String username, String password, int columns, int rows) {
         connect(host, port, username, password, columns, rows, null);
@@ -108,7 +111,8 @@ public final class SshTerminalSession implements AutoCloseable {
             session = client.getSession(username, host, port);
             session.setConfig("StrictHostKeyChecking", "yes");
             session.setConfig("PreferredAuthentications", key == null ? "password" : "publickey");
-            session.setServerAliveInterval(30000);
+            session.setServerAliveInterval(10000);
+            session.setServerAliveCountMax(2);
             if (closed.get()) return;
             try {
                 if (key == null) {
@@ -117,6 +121,7 @@ public final class SshTerminalSession implements AutoCloseable {
                     byte[] privateKey = null;
                     try {
                         privateKey = key.read();
+                        requireUnlockable(client, privateKey, secret);
                         client.addIdentity("Keychain", privateKey, null, secret);
                     } catch (Exception | LinkageError failure) {
                         if (!closed.get()) listener.onStatus("Cannot unlock SSH key. Check its format and passphrase.");
@@ -173,6 +178,14 @@ public final class SshTerminalSession implements AutoCloseable {
                         if (capture != null) capture.accept(buffer, count);
                     }
                 }
+                if (!closed.get()) {
+                    long deadline = android.os.SystemClock.elapsedRealtime() + 500;
+                    while (!closed.get() && !channel.isClosed()
+                            && android.os.SystemClock.elapsedRealtime() < deadline) {
+                        Thread.sleep(25);
+                    }
+                    remoteShellExited = !closed.get() && channel.getExitStatus() >= 0;
+                }
             }
         } catch (Exception failure) {
             if (!closed.get()) listener.onStatus("SSH error: " + failure.getMessage());
@@ -193,6 +206,23 @@ public final class SshTerminalSession implements AutoCloseable {
             shell = null;
             if (session != null) session.disconnect();
             listener.onClosed();
+        }
+    }
+
+    private static void requireUnlockable(JSch client, byte[] privateKey, byte[] secret)
+            throws com.jcraft.jsch.JSchException {
+        byte[] keyCopy = privateKey.clone();
+        byte[] passphrase = secret.clone();
+        com.jcraft.jsch.KeyPair pair = null;
+        try {
+            pair = com.jcraft.jsch.KeyPair.load(client, keyCopy, null);
+            if (pair.isEncrypted() && !pair.decrypt(passphrase)) {
+                throw new com.jcraft.jsch.JSchException("Key passphrase rejected");
+            }
+        } finally {
+            Arrays.fill(keyCopy, (byte) 0);
+            Arrays.fill(passphrase, (byte) 0);
+            if (pair != null) pair.dispose();
         }
     }
 
