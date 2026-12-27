@@ -1,5 +1,6 @@
 package io.github.shmelsiniy.netcatty.android;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
@@ -22,8 +23,10 @@ import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 final class TerminalDock extends LinearLayout {
@@ -88,6 +91,10 @@ final class TerminalDock extends LinearLayout {
     private LinearLayout contextRow;
     private Button aiLayout;
     private Button splitLayout;
+    private final Set<String> busy = new HashSet<>();
+    private final Map<String, ImageView> serverIcons = new HashMap<>();
+    private ValueAnimator pulse;
+    private boolean shown;
 
     TerminalDock(Context context, Listener listener) {
         super(context);
@@ -125,7 +132,58 @@ final class TerminalDock extends LinearLayout {
         sessions.clear();
         sessions.addAll(next);
         activeId = active;
+        Set<String> ids = new HashSet<>();
+        for (Session item : next) ids.add(item.id);
+        busy.retainAll(ids);
         renderPills();
+    }
+
+    void setBusy(String id, boolean value) {
+        if (value ? !busy.add(id) : !busy.remove(id)) return;
+        ImageView icon = serverIcons.get(id);
+        if (icon != null && !value) icon.setAlpha(1f);
+        updatePulse();
+    }
+
+    private boolean pulsing() {
+        for (String id : busy) if (serverIcons.containsKey(id)) return true;
+        return false;
+    }
+
+    private void updatePulse() {
+        if (!shown || !pulsing()) {
+            stopPulse();
+            return;
+        }
+        if (pulse != null) return;
+        pulse = ValueAnimator.ofFloat(1f, 0.15f);
+        pulse.setDuration(700);
+        pulse.setRepeatCount(ValueAnimator.INFINITE);
+        pulse.setRepeatMode(ValueAnimator.REVERSE);
+        pulse.addUpdateListener(animator -> applyPulse((float) animator.getAnimatedValue()));
+        pulse.start();
+    }
+
+    private void stopPulse() {
+        if (pulse != null) {
+            pulse.removeAllUpdateListeners();
+            pulse.cancel();
+            pulse = null;
+        }
+        for (ImageView icon : serverIcons.values()) icon.setAlpha(1f);
+    }
+
+    private void applyPulse(float alpha) {
+        for (String id : busy) {
+            ImageView icon = serverIcons.get(id);
+            if (icon != null) icon.setAlpha(alpha);
+        }
+    }
+
+    @Override public void onVisibilityAggregated(boolean visible) {
+        super.onVisibilityAggregated(visible);
+        shown = visible;
+        updatePulse();
     }
 
     void setState(boolean aiVisible, boolean split, boolean canSplit) {
@@ -173,6 +231,8 @@ final class TerminalDock extends LinearLayout {
 
     @Override protected void onDetachedFromWindow() {
         if (dialog != null) dialog.dismiss();
+        shown = false;
+        stopPulse();
         super.onDetachedFromWindow();
     }
 
@@ -186,7 +246,7 @@ final class TerminalDock extends LinearLayout {
         stripScroll.setVisibility(panelOpen ? GONE : VISIBLE);
         panel.setVisibility(panelOpen ? VISIBLE : GONE);
         toggle.setImageResource(panelOpen ? R.drawable.dock_keyboard : R.drawable.dock_grid);
-        toggle.setContentDescription(panelOpen ? "Show keyboard" : "Show key panel");
+        toggle.setContentDescription(panelOpen ? Tr.t("Show keyboard") : Tr.t("Show key panel"));
     }
 
     private void build() {
@@ -210,7 +270,7 @@ final class TerminalDock extends LinearLayout {
         LinearLayout row = new LinearLayout(getContext());
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(4), dp(5), dp(4), dp(5));
-        row.addView(icon(R.drawable.dock_back, "Back to vaults", listener::back),
+        row.addView(icon(R.drawable.dock_back, Tr.t("Back to vaults"), listener::back),
                 new LayoutParams(dp(40), dp(38)));
         sessionScroll = new HorizontalScrollView(getContext());
         sessionScroll.setHorizontalScrollBarEnabled(false);
@@ -221,8 +281,8 @@ final class TerminalDock extends LinearLayout {
         scrollSize.leftMargin = dp(4);
         scrollSize.rightMargin = dp(4);
         row.addView(sessionScroll, scrollSize);
-        row.addView(icon(R.drawable.dock_add, "Open hosts", listener::add), new LayoutParams(dp(40), dp(38)));
-        toggle = icon(R.drawable.dock_grid, "Show key panel", () -> {
+        row.addView(icon(R.drawable.dock_add, Tr.t("Open hosts"), listener::add), new LayoutParams(dp(40), dp(38)));
+        toggle = icon(R.drawable.dock_grid, Tr.t("Show key panel"), () -> {
             if (panelOpen) {
                 closePanel();
                 listener.keyboardRequested();
@@ -236,6 +296,7 @@ final class TerminalDock extends LinearLayout {
 
     private void renderPills() {
         pills.removeAllViews();
+        serverIcons.clear();
         boolean single = sessions.size() == 1;
         View current = null;
         for (Session item : sessions) {
@@ -253,6 +314,8 @@ final class TerminalDock extends LinearLayout {
             server.setImageResource(R.drawable.dock_server);
             server.setImageTintList(ColorStateList.valueOf(color));
             pill.addView(server, new LayoutParams(dp(18), dp(18)));
+            serverIcons.put(item.id, server);
+            if (pulse != null && busy.contains(item.id)) server.setAlpha((float) pulse.getAnimatedValue());
             TextView title = new TextView(getContext());
             title.setText(item.title);
             title.setTextColor(color);
@@ -263,7 +326,7 @@ final class TerminalDock extends LinearLayout {
             title.setPadding(dp(8), 0, dp(4), 0);
             pill.addView(title, single ? new LayoutParams(0, -2, 1) : new LayoutParams(-2, -2));
             if (active) {
-                ImageButton close = icon(R.drawable.dock_close, "Close " + item.title,
+                ImageButton close = icon(R.drawable.dock_close, Tr.f("Close %s", item.title),
                         () -> listener.closeSession(item.id));
                 close.setImageTintList(ColorStateList.valueOf(color));
                 pill.addView(close, new LayoutParams(dp(36), dp(38)));
@@ -273,6 +336,7 @@ final class TerminalDock extends LinearLayout {
             if (pills.getChildCount() > 0) size.leftMargin = dp(6);
             pills.addView(pill, size);
         }
+        updatePulse();
         View target = current;
         if (target == null) return;
         sessionScroll.post(() -> {
@@ -286,9 +350,9 @@ final class TerminalDock extends LinearLayout {
 
     private void renderStrip() {
         strip.removeAllViews();
-        addStripIcon(R.drawable.dock_ai, "AI", ACTION_AI, listener::ai);
-        addStripIcon(R.drawable.dock_snippet, "Snippets", null, listener::snippets);
-        addStripIcon(R.drawable.dock_paste, "Paste", null, listener::paste);
+        addStripIcon(R.drawable.dock_ai, Tr.t("AI"), ACTION_AI, listener::ai);
+        addStripIcon(R.drawable.dock_snippet, Tr.t("Snippets"), null, listener::snippets);
+        addStripIcon(R.drawable.dock_paste, Tr.t("Paste"), null, listener::paste);
         Set<String> selected = selectedIds();
         for (TerminalKeys.Key key : TerminalKeys.ALL) {
             if (!selected.contains(key.id)) continue;
@@ -315,15 +379,15 @@ final class TerminalDock extends LinearLayout {
         panel.addView(content);
 
         LinearLayout actions = block();
-        actions.addView(panelIcon(R.drawable.dock_ai, "AI", ACTION_AI, listener::ai), cell(1, 0));
-        actions.addView(panelIcon(R.drawable.dock_snippet, "Snippets", null, listener::snippets), cell(1, 1));
-        actions.addView(panelIcon(R.drawable.dock_paste, "Paste", null, listener::paste), cell(1, 2));
-        actions.addView(panelIcon(R.drawable.dock_split, "Split", ACTION_SPLIT, listener::split), cell(1, 3));
+        actions.addView(panelIcon(R.drawable.dock_ai, Tr.t("AI"), ACTION_AI, listener::ai), cell(1, 0));
+        actions.addView(panelIcon(R.drawable.dock_snippet, Tr.t("Snippets"), null, listener::snippets), cell(1, 1));
+        actions.addView(panelIcon(R.drawable.dock_paste, Tr.t("Paste"), null, listener::paste), cell(1, 2));
+        actions.addView(panelIcon(R.drawable.dock_split, Tr.t("Split"), ACTION_SPLIT, listener::split), cell(1, 3));
         addPanelRow(content, customizeView(), actions);
 
         contextRow = new LinearLayout(getContext());
-        aiLayout = textButton("AI layout", listener::aiLayout);
-        splitLayout = textButton("Split layout", listener::splitLayout);
+        aiLayout = textButton(Tr.t("AI layout"), listener::aiLayout);
+        splitLayout = textButton(Tr.t("Split layout"), listener::splitLayout);
         LayoutParams aiSize = new LayoutParams(0, dp(40), 1);
         aiSize.setMargins(dp(3), 0, dp(3), 0);
         contextRow.addView(aiLayout, aiSize);
@@ -379,13 +443,13 @@ final class TerminalDock extends LinearLayout {
         LinearLayout view = new LinearLayout(getContext());
         view.setGravity(Gravity.CENTER);
         view.setClickable(true);
-        view.setContentDescription("Customize keys");
+        view.setContentDescription(Tr.t("Customize keys"));
         view.setOnClickListener(ignored -> customize());
         ImageView gear = new ImageView(getContext());
         gear.setImageResource(R.drawable.vault_gear);
         view.addView(gear, new LayoutParams(dp(18), dp(18)));
         TextView text = new TextView(getContext());
-        text.setText("Customize");
+        text.setText(Tr.t("Customize"));
         text.setTextSize(14);
         text.setSingleLine(true);
         text.setPadding(dp(8), 0, 0, 0);
@@ -436,10 +500,15 @@ final class TerminalDock extends LinearLayout {
     private Button keyView(TerminalKeys.Key key) {
         Button view = plainButton(key.label);
         view.setTag(key);
-        view.setContentDescription(key.description);
+        view.setContentDescription(describe(key));
         view.setOnClickListener(ignored -> press(view, key));
         if (key.repeat) attachRepeat(view, key);
         return view;
+    }
+
+    private static String describe(TerminalKeys.Key key) {
+        return key.description.matches("Control [A-Z]")
+                ? Tr.f("Control %s", key.description.substring(8)) : Tr.t(key.description);
     }
 
     private void press(View view, TerminalKeys.Key key) {
@@ -573,19 +642,19 @@ final class TerminalDock extends LinearLayout {
         for (int i = 0; i < count; i++) {
             TerminalKeys.Key key = TerminalKeys.ALL.get(i);
             names[i] = key.label.equalsIgnoreCase(key.description) ? key.label
-                    : key.label + "  \u00b7  " + key.description;
+                    : key.label + "  \u00b7  " + describe(key);
             checked[i] = selected.contains(key.id);
         }
         dialog = new VaultDialog.Builder(getContext())
-                .setTitle("Customize keys")
+                .setTitle(Tr.t("Customize keys"))
                 .setMultiChoiceItems(names, checked, (ignored, index, value) -> checked[index] = value)
-                .setPositiveButton("Save", (ignored, which) -> {
+                .setPositiveButton(Tr.t("Save"), (ignored, which) -> {
                     List<String> ids = new ArrayList<>();
                     for (int i = 0; i < count; i++) if (checked[i]) ids.add(TerminalKeys.ALL.get(i).id);
                     saveSelection(ids);
                 })
-                .setNegativeButton("Cancel", null)
-                .setNeutralButton("Reset", (ignored, which) -> saveSelection(TerminalKeys.DEFAULT_IDS))
+                .setNegativeButton(Tr.t("Cancel"), null)
+                .setNeutralButton(Tr.t("Reset"), (ignored, which) -> saveSelection(TerminalKeys.DEFAULT_IDS))
                 .show();
     }
 

@@ -66,34 +66,34 @@ final class AiPanel implements AutoCloseable {
         view.setBackground(background(activity, VaultStyle.surface(activity), VaultStyle.border(activity), 12));
         int pad = dp(activity, 12);
         view.setPadding(pad, pad, pad, pad);
-        view.addView(actions(button(activity, "✦  AI", this::showChat, false),
-                button(activity, "AI settings", this::showSettings, false)));
+        view.addView(actions(button(activity, "✦  " + Tr.t("AI"), this::showChat, false),
+                button(activity, Tr.t("AI settings"), this::showSettings, false)));
 
         settings = new ScrollView(activity);
         LinearLayout form = column();
         settings.addView(form);
         view.addView(settings, flexible());
-        form.addView(label("Terminal agents", 17, true));
-        form.addView(label("Insert an agent command into the last connected SSH terminal. Review it and press Enter to start. Install and sign in to the agent on the server first.", 13, false));
+        form.addView(label(Tr.t("Terminal agents"), 17, true));
+        form.addView(label(Tr.t("Insert an agent command into the last connected SSH terminal. Review it and press Enter to start. Install and sign in to the agent on the server first."), 13, false));
         form.addView(actions(button(activity, "Codex", () -> insertAgent.accept("codex"), false),
                 button(activity, "Claude Code", () -> insertAgent.accept("claude"), false)));
-        form.addView(label("AI providers", 17, true));
-        form.addView(label("API format", 14, true));
+        form.addView(label(Tr.t("AI providers"), 17, true));
+        form.addView(label(Tr.t("API format"), 14, true));
         apiFormat = new android.widget.Spinner(activity);
-        styleSpinner(apiFormat, "OpenAI compatible", "Anthropic Messages");
+        styleSpinner(apiFormat, Tr.t("OpenAI compatible"), Tr.t("Anthropic Messages"));
         form.addView(apiFormat);
-        form.addView(label("Reasoning effort", 14, true));
+        form.addView(label(Tr.t("Reasoning effort"), 14, true));
         reasoning = new android.widget.Spinner(activity);
-        styleSpinner(reasoning, "Provider default", "Low", "Medium", "High");
+        styleSpinner(reasoning, Tr.t("Provider default"), Tr.t("Low"), Tr.t("Medium"), Tr.t("High"));
         form.addView(reasoning);
-        form.addView(label("Use provider default if your model does not support these options. Anthropic levels use extended thinking budgets; support depends on the provider and model.", 13, false));
-        form.addView(label("Use a trusted HTTPS provider. Settings are encrypted on this device.", 13, false));
-        url = field(form, "Base URL", "https://api.openai.com/v1", InputType.TYPE_TEXT_VARIATION_URI, 2048);
-        model = field(form, "Model ID", "gpt-4o-mini", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 200);
-        key = field(form, "API key (optional)", "API key", InputType.TYPE_TEXT_VARIATION_PASSWORD, 4096);
-        form.addView(label("Testing sends “Reply OK” to this provider and may incur a charge.", 13, false));
-        test = button(activity, "Test connection", () -> request(true), false);
-        save = button(activity, "Save", this::saveSettings, true);
+        form.addView(label(Tr.t("Use provider default if your model does not support these options. Anthropic levels use extended thinking budgets; support depends on the provider and model."), 13, false));
+        form.addView(label(Tr.t("Use a trusted HTTPS provider. Settings are encrypted on this device."), 13, false));
+        url = field(form, Tr.t("Base URL"), "https://api.openai.com/v1", InputType.TYPE_TEXT_VARIATION_URI, 2048);
+        model = field(form, Tr.t("Model ID"), "gpt-4o-mini", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 200);
+        key = field(form, Tr.t("API key (optional)"), Tr.t("API key"), InputType.TYPE_TEXT_VARIATION_PASSWORD, 4096);
+        form.addView(label(Tr.t("Testing sends “Reply OK” to this provider and may incur a charge."), 13, false));
+        test = button(activity, Tr.t("Test connection"), () -> request(true), false);
+        save = button(activity, Tr.t("Save"), this::saveSettings, true);
         form.addView(actions(test, save));
         feedback = label("", 13, false);
         feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -112,9 +112,9 @@ final class AiPanel implements AutoCloseable {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         chat.addView(status);
         agentMode = new android.widget.Spinner(activity);
-        styleSpinner(agentMode, "Observer", "Confirm", "Auto");
+        styleSpinner(agentMode, Tr.t("Observer"), Tr.t("Confirm"), Tr.t("Auto"));
         agentMode.setSelection(AgentPolicy.Mode.CONFIRM.ordinal());
-        agentMode.setContentDescription("AI permission mode");
+        agentMode.setContentDescription(Tr.t("AI permission mode"));
         agentMode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(android.widget.AdapterView<?> parent, View item, int position, long id) {
                 AgentPolicy.Mode selected = AgentPolicy.Mode.values()[position];
@@ -125,17 +125,17 @@ final class AiPanel implements AutoCloseable {
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
         });
         chat.addView(agentMode);
-        autoWarning = label("Auto: AI runs commands without confirmation", 13, true);
-        autoWarning.setTextColor(0xFFD32F2F);
+        autoWarning = label(Tr.t("Auto: AI runs commands without confirmation"), 13, true);
+        autoWarning.setTextColor(VaultStyle.destructive(activity));
         autoWarning.setVisibility(View.GONE);
         chat.addView(autoWarning);
-        chat.addView(label("The active SSH terminal and its visible output are shared with the AI provider.", 13, false));
-        prompt = field(chat, null, "Ask AI…", InputType.TYPE_TEXT_FLAG_MULTI_LINE, 16000);
+        chat.addView(label(Tr.t("The active SSH terminal and its visible output are shared with the AI provider."), 13, false));
+        prompt = field(chat, null, Tr.t("Ask AI…"), InputType.TYPE_TEXT_FLAG_MULTI_LINE, 16000);
         prompt.setMaxLines(4);
-        clear = button(activity, "New chat", this::resetChat, false);
-        send = button(activity, "Send", () -> request(false), true);
+        clear = button(activity, Tr.t("New chat"), this::resetChat, false);
+        send = button(activity, Tr.t("Send"), () -> request(false), true);
         chat.addView(actions(clear, send));
-        stop = button(activity, "Stop AI", this::cancelRequest, false);
+        stop = button(activity, Tr.t("Stop AI"), this::cancelRequest, false);
         stop.setVisibility(View.GONE);
         chat.addView(stop);
 
@@ -159,7 +159,7 @@ final class AiPanel implements AutoCloseable {
             public void afterTextChanged(Editable s) {
                 if (key.length() > 0) {
                     key.setText("");
-                    feedback.setText("URL changed. Re-enter your API key if required.");
+                    feedback.setText(Tr.t("URL changed. Re-enter your API key if required."));
                 }
             }
         });
@@ -210,13 +210,13 @@ final class AiPanel implements AutoCloseable {
     private void confirmAuto() {
         boolean[] accepted = new boolean[1];
         new VaultDialog.Builder(activity)
-                .setTitle("Enable Auto mode?")
-                .setMessage("Terminal output and command results are sent to the AI provider and can contain "
+                .setTitle(Tr.t("Enable Auto mode?"))
+                .setMessage(Tr.t("Terminal output and command results are sent to the AI provider and can contain "
                         + "prompt injection. In Auto mode the AI runs commands without asking you. "
                         + "Only use it on trusted servers.\n\nIn each new shell the first command still needs "
-                        + "one confirmation.")
-                .setPositiveButton("Enable Auto", (d, which) -> { accepted[0] = true; setMode(AgentPolicy.Mode.AUTO); })
-                .setNegativeButton("Cancel", null)
+                        + "one confirmation."))
+                .setPositiveButton(Tr.t("Enable Auto"), (d, which) -> { accepted[0] = true; setMode(AgentPolicy.Mode.AUTO); })
+                .setNegativeButton(Tr.t("Cancel"), null)
                 .setOnDismissListener(d -> { if (!accepted[0]) setMode(AgentPolicy.Mode.CONFIRM); })
                 .show();
     }
@@ -256,13 +256,13 @@ final class AiPanel implements AutoCloseable {
             AiClient next = readFields();
             storage.save(next.settings());
             saved = next;
-            feedback.setText("Saved on this device.");
+            feedback.setText(Tr.t("Saved on this device."));
             resetChat();
             showChat();
         } catch (IllegalArgumentException invalid) {
             feedback.setText(invalid.getMessage());
         } catch (Exception failure) {
-            feedback.setText("Could not save encrypted settings.");
+            feedback.setText(Tr.t("Could not save encrypted settings."));
         }
     }
 
@@ -271,7 +271,7 @@ final class AiPanel implements AutoCloseable {
         conversation.clear();
         conversationViews.clear();
         messages.removeAllViews();
-        messages.addView(label("AI sends your last 10 exchanges and the active terminal output to the provider.", 14, false));
+        messages.addView(label(Tr.t("AI sends your last 10 exchanges and the active terminal output to the provider."), 14, false));
         provider.setText(saved == null ? "" : saved.model + "  ·  " + saved.baseUrl);
         status.setText("");
         prompt.setText("");
@@ -281,18 +281,18 @@ final class AiPanel implements AutoCloseable {
         TextView progress = testing ? feedback : status;
         String question = testing ? "Reply OK" : prompt.getText().toString().trim();
         if (question.isEmpty()) {
-            progress.setText("Enter a question.");
+            progress.setText(Tr.t("Enter a question."));
             return;
         }
         if (!testing) {
             final long generation = ++requestGeneration;
             busy(true);
-            status.setText("Reading active terminal…");
+            status.setText(Tr.t("Reading active terminal…"));
             terminalContext.capture((sessionId, context) -> {
                 if (closed || generation != requestGeneration) return;
                 if (sessionId == null && terminalTitle != null) {
                     busy(false);
-                    status.setText("Active SSH terminal is unavailable. Reconnect and try again.");
+                    status.setText(Tr.t("Active SSH terminal is unavailable. Reconnect and try again."));
                     return;
                 }
                 sendRequest(false, question, sessionId, context);
@@ -329,17 +329,17 @@ final class AiPanel implements AutoCloseable {
                         });
                     });
             busy(true);
-            progress.setText(testing ? "Testing connection…" : "Waiting for AI…");
+            progress.setText(testing ? Tr.t("Testing connection…") : Tr.t("Waiting for AI…"));
             pendingClient = client;
             pending = worker.submit(() -> {
                 try {
                     String reply = testing || agentActions == null ? client.reply(input)
                             : AgentLoop.run(client, input, mode, contextEnabled, agentActions);
                     if (reply.trim().isEmpty() && agentActions != null && !activityLog.isEmpty()) {
-                        reply = "(No final text from the model.)";
+                        reply = Tr.t("(No final text from the model.)");
                         input.put(input.length() - 1, AiClient.message("assistant", reply));
                     }
-                    if (reply.trim().isEmpty()) throw new AiClient.ProviderError("The provider returned no text.");
+                    if (reply.trim().isEmpty()) throw new AiClient.ProviderError(Tr.t("The provider returned no text."));
                     final String answerText = reply;
                     if (testing || agentActions == null) input.put(AiClient.message("assistant", answerText));
                     JSONArray completeTurn = new JSONArray();
@@ -350,7 +350,7 @@ final class AiPanel implements AutoCloseable {
                         pendingClient = null;
                         pending = null;
                         busy(false);
-                        progress.setText(testing ? "Connection successful." : "");
+                        progress.setText(testing ? Tr.t("Connection successful.") : "");
                         if (testing) return;
                         if (conversation.size() == HISTORY_MESSAGES / 2) {
                             conversation.remove(0);
@@ -429,20 +429,23 @@ final class AiPanel implements AutoCloseable {
         } catch (JSONException invalid) {
             boundSession = null;
             busy(false);
-            progress.setText("Could not prepare the message.");
+            progress.setText(Tr.t("Could not prepare the message."));
         }
     }
 
     private static String connectionError(Exception failure) {
-        if (failure instanceof AiClient.ProviderError || failure instanceof AgentLoop.ActionFailure) return failure.getMessage();
-        if (failure instanceof JSONException) return "Unexpected response format from the AI provider.";
-        if (failure instanceof java.net.UnknownHostException) return "Could not find the provider. Check DNS and the base URL.";
-        if (failure instanceof java.net.SocketTimeoutException) return "The provider timed out. Check the network and try again.";
-        if (failure instanceof javax.net.ssl.SSLException) return "Secure connection failed. Check the device date, network and certificates.";
-        if (failure instanceof java.net.ConnectException) return "Could not connect to the provider. Check the network and base URL.";
-        if (failure instanceof java.net.SocketException) return "The network connection was interrupted. Check the device network and try again.";
-        if (failure instanceof java.io.IOException) return "Network error (" + failure.getClass().getSimpleName() + "). Check the device network and try again.";
-        return "Unable to process the provider response (" + failure.getClass().getSimpleName() + ").";
+        if (failure instanceof AiClient.ProviderError) return failure.getMessage();
+        if (failure instanceof AgentLoop.ActionFailure) {
+            return Tr.t("SSH action failed or timed out. The command may have run; check the server before retrying.");
+        }
+        if (failure instanceof JSONException) return Tr.t("Unexpected response format from the AI provider.");
+        if (failure instanceof java.net.UnknownHostException) return Tr.t("Could not find the provider. Check DNS and the base URL.");
+        if (failure instanceof java.net.SocketTimeoutException) return Tr.t("The provider timed out. Check the network and try again.");
+        if (failure instanceof javax.net.ssl.SSLException) return Tr.t("Secure connection failed. Check the device date, network and certificates.");
+        if (failure instanceof java.net.ConnectException) return Tr.t("Could not connect to the provider. Check the network and base URL.");
+        if (failure instanceof java.net.SocketException) return Tr.t("The network connection was interrupted. Check the device network and try again.");
+        if (failure instanceof java.io.IOException) return Tr.f("Network error (%s). Check the device network and try again.", failure.getClass().getSimpleName());
+        return Tr.f("Unable to process the provider response (%s).", failure.getClass().getSimpleName());
     }
 
     private void cancelRequest() {
@@ -454,7 +457,7 @@ final class AiPanel implements AutoCloseable {
         pending = null;
         boundSession = null;
         busy(false);
-        status.setText("AI stopped. A command already sent may still be running; use Ctrl C in the terminal if needed.");
+        status.setText(Tr.t("AI stopped. A command already sent may still be running; use Ctrl C in the terminal if needed."));
     }
 
     private void busy(boolean busy) {

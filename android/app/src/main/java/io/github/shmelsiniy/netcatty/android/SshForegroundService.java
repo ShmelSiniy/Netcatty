@@ -12,15 +12,20 @@ import android.os.IBinder;
 public final class SshForegroundService extends Service {
     private static final String CHANNEL = "ssh_sessions";
 
+    @Override public void onCreate() {
+        super.onCreate();
+        Lang.init(this);
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "SSH sessions", NotificationManager.IMPORTANCE_LOW));
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, Tr.t("SSH sessions"), NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.netcatty_icon)
                 .setContentTitle("Netcatty SSH")
-                .setContentText("SSH sessions are active")
+                .setContentText(Tr.t("SSH sessions are active"))
                 .setContentIntent(open).setOngoing(true).build();
         startForeground(41, notification);
         return START_NOT_STICKY;

@@ -50,15 +50,15 @@ final class WorkspacePanel {
         LinearLayout content = column();
         content.setPadding(dp(16), dp(20), dp(16), dp(24));
         view.addView(content);
-        TextView heading = text("Sessions", 24, VaultStyle.text(activity));
+        TextView heading = text(Tr.t("Sessions"), 24, VaultStyle.text(activity));
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         content.addView(heading);
-        TextView subtitle = text("Open terminals", 14, VaultStyle.muted(activity));
+        TextView subtitle = text(Tr.t("Open terminals"), 14, VaultStyle.muted(activity));
         subtitle.setPadding(0, dp(4), 0, dp(16));
         content.addView(subtitle);
-        Button newSession = VaultStyle.button(activity, "Open hosts", listener::onOpenHosts, true);
+        Button newSession = VaultStyle.button(activity, Tr.t("Open hosts"), listener::onOpenHosts, true);
         content.addView(newSession, new LinearLayout.LayoutParams(-1, dp(48)));
-        count = text("SESSIONS", 12, VaultStyle.muted(activity));
+        count = text(Tr.t("SESSIONS"), 12, VaultStyle.muted(activity));
         count.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         count.setPadding(0, dp(24), 0, dp(8));
         count.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -72,15 +72,15 @@ final class WorkspacePanel {
     void render(List<SessionItem> items) {
         list.removeAllViews();
         int size = items == null ? 0 : items.size();
-        count.setText("SESSIONS  ·  " + size);
+        count.setText(Tr.t("SESSIONS") + "  ·  " + size);
         if (size == 0) {
             LinearLayout empty = column();
             empty.setPadding(dp(16), dp(18), dp(16), dp(18));
             empty.setBackground(VaultStyle.background(activity, VaultStyle.surface(activity), VaultStyle.border(activity), 10));
-            TextView title = text("No open terminals", 16, VaultStyle.text(activity));
+            TextView title = text(Tr.t("No open terminals"), 16, VaultStyle.text(activity));
             title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             empty.addView(title);
-            TextView detail = text("Open a host to start a terminal session.", 14, VaultStyle.muted(activity));
+            TextView detail = text(Tr.t("Open a host to start a terminal session."), 14, VaultStyle.muted(activity));
             detail.setPadding(0, dp(5), 0, 0);
             empty.addView(detail);
             list.addView(empty);
@@ -98,22 +98,22 @@ final class WorkspacePanel {
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
         cardParams.bottomMargin = dp(8);
         list.addView(card, cardParams);
-        TextView title = text(item.title == null ? "Terminal" : item.title, 16, VaultStyle.text(activity));
+        TextView title = text(item.title == null ? Tr.t("Terminal") : item.title, 16, VaultStyle.text(activity));
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         card.addView(title);
-        TextView state = text((item.selected ? "Current · " : "")
+        TextView state = text((item.selected ? Tr.t("Current") + " · " : "")
                 + (item.status == null ? "" : item.status), 13, VaultStyle.muted(activity));
         state.setPadding(0, dp(3), 0, dp(8));
         card.addView(state);
         LinearLayout actions = new LinearLayout(activity);
         actions.setGravity(Gravity.CENTER_VERTICAL);
-        Button open = VaultStyle.button(activity, "Open", () -> listener.onOpen(item.id), false);
-        open.setContentDescription("Open " + title.getText());
+        Button open = VaultStyle.button(activity, Tr.t("Open"), () -> listener.onOpen(item.id), false);
+        open.setContentDescription(Tr.f("Open %s", title.getText()));
         actions.addView(open, new LinearLayout.LayoutParams(0, dp(48), 1));
-        Button close = VaultStyle.button(activity, "Close", () -> listener.onClose(item.id), false);
-        close.setContentDescription("Close " + title.getText());
+        Button close = VaultStyle.button(activity, Tr.t("Close"), () -> listener.onClose(item.id), false);
+        close.setContentDescription(Tr.f("Close %s", title.getText()));
         LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(0, dp(48), 1);
         closeParams.leftMargin = dp(8);
         actions.addView(close, closeParams);

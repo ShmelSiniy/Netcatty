@@ -36,7 +36,8 @@ public final class SshTerminalSession implements AutoCloseable {
     public interface Listener {
         void onOutput(byte[] data);
         void onStatus(String status);
-        void onStats(String stats);
+        void onStats(ServerStats stats);
+        void onBusy(boolean busy);
         void onDistro(String distro);
         boolean confirmHost(String message);
         void onClosed();
@@ -50,6 +51,9 @@ public final class SshTerminalSession implements AutoCloseable {
     private final PtyReadiness ptyReadiness = new PtyReadiness();
     private final PtyPromptHeuristic ptyPrompt = new PtyPromptHeuristic();
     private final Object ptyStateLock = new Object();
+    private final ShellActivity activity = new ShellActivity();
+    private boolean reportedBusy;
+    private java.util.concurrent.ScheduledFuture<?> quietCheck;
     private long userInputGeneration;
     private int pendingUserWrites;
     private boolean dirtyUserEdit;
@@ -95,7 +99,11 @@ public final class SshTerminalSession implements AutoCloseable {
     synchronized void connect(String host, int port, String username, String password,
                               int columns, int rows, KeySource key) {
         if (worker != null || closed.get()) throw new IllegalStateException("Session already used");
-        synchronized (ptyStateLock) { ptyPrompt.setUser(username); }
+        synchronized (ptyStateLock) {
+            ptyPrompt.setUser(username);
+            activity.connecting();
+            reportBusy();
+        }
         size = new int[] { columns, rows };
         byte[] secret = password.getBytes(StandardCharsets.UTF_8);
         worker = new Thread(() -> run(host, port, username, secret, key), "ssh-shell");
@@ -105,7 +113,7 @@ public final class SshTerminalSession implements AutoCloseable {
     private void run(String host, int port, String username, byte[] secret, KeySource key) {
         try {
             if (closed.get()) return;
-            listener.onStatus("Connecting...");
+            listener.onStatus(Tr.n("Connecting..."));
             JSch client = new JSch();
             client.setHostKeyRepository(new Pins());
             session = client.getSession(username, host, port);
@@ -124,7 +132,7 @@ public final class SshTerminalSession implements AutoCloseable {
                         requireUnlockable(client, privateKey, secret);
                         client.addIdentity("Keychain", privateKey, null, secret);
                     } catch (Exception | LinkageError failure) {
-                        if (!closed.get()) listener.onStatus("Cannot unlock SSH key. Check its format and passphrase.");
+                        if (!closed.get()) listener.onStatus(Tr.n("Cannot unlock SSH key. Check its format and passphrase."));
                         return;
                     } finally {
                         if (privateKey != null) Arrays.fill(privateKey, (byte) 0);
@@ -149,13 +157,17 @@ public final class SshTerminalSession implements AutoCloseable {
                 input = stdin;
                 if (initial != size) queue(this::applySize);
                 listener.onStatus("Connected");
-                stats.scheduleWithFixedDelay(this::pollStats, 0, 15, java.util.concurrent.TimeUnit.SECONDS);
+                stats.scheduleWithFixedDelay(this::pollStats, 0, 4, java.util.concurrent.TimeUnit.SECONDS);
                 byte[] buffer = new byte[8192];
                 int count;
                 while (!closed.get() && (count = output.read(buffer)) != -1) {
                     synchronized (ptyStateLock) {
                         ptyReadiness.output(buffer, count);
                         ptyPrompt.output(buffer, count);
+                        activity.output(buffer, count, android.os.SystemClock.elapsedRealtime());
+                        if (ptyReadiness.readyGeneration() >= 0 || ptyPrompt.readyGeneration() >= 0) activity.prompt();
+                        reportBusy();
+                        scheduleQuietCheck(ShellActivity.QUIET_MS);
                         if (awaitingSubmittedPrompt) {
                             if (ptyReadiness.isHardBusy() || ptyReadiness.busyGeneration() != submissionBusyGeneration)
                                 submissionSawBusy = true;
@@ -193,6 +205,8 @@ public final class SshTerminalSession implements AutoCloseable {
             Arrays.fill(secret, (byte) 0);
             closed.set(true);
             synchronized (ptyStateLock) {
+                activity.closed();
+                reportBusy();
                 if (ptyDisplayFilter != null) {
                     byte[] remaining = ptyDisplayFilter.drain();
                     ptyDisplayFilter = null;
@@ -226,6 +240,31 @@ public final class SshTerminalSession implements AutoCloseable {
         }
     }
 
+    private void reportBusy() {
+        boolean busy = activity.busy();
+        if (busy == reportedBusy) return;
+        reportedBusy = busy;
+        listener.onBusy(busy);
+    }
+
+    private void scheduleQuietCheck(long delay) {
+        if (quietCheck != null || !activity.awaitingPrompt() || displayTimer.isShutdown()) return;
+        try {
+            quietCheck = displayTimer.schedule(() -> {
+                synchronized (ptyStateLock) {
+                    quietCheck = null;
+                    long now = android.os.SystemClock.elapsedRealtime();
+                    long remaining = activity.quietRemaining(now);
+                    if (remaining > 0) scheduleQuietCheck(remaining);
+                    else {
+                        activity.quiet(now);
+                        reportBusy();
+                    }
+                }
+            }, delay, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) { }
+    }
+
     /** Called under ptyStateLock; a slow peer must not hide an ordinary partial prompt. */
     private void scheduleDisplayFlush() {
         if (displayFlush != null) displayFlush.cancel(false);
@@ -249,17 +288,21 @@ public final class SshTerminalSession implements AutoCloseable {
         ChannelExec channel = null;
         try {
             channel = (ChannelExec) active.openChannel("exec");
-            // Linux system-wide descriptor usage: allocated minus unused, against kernel maximum.
-            channel.setCommand("LC_ALL=C; "
+            channel.setCommand("LC_ALL=C; export LC_ALL; "
                     + "awk -F= '$1 == \"ID\" {gsub(/\"/, \"\", $2); print \"NETCATTY_OS=\" $2; exit}' /etc/os-release 2>/dev/null; "
-                    + "(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $5+$6}' /proc/stat; sleep 1; awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $5+$6}' /proc/stat) | awk 'NR==1{t=$1;i=$2} NR==2 && $1>t{printf \"CPU %.0f%%  \",100*(1-($2-i)/($1-t))}'; "
-                    + "awk '/MemTotal:/{t=$2} /MemAvailable:/{a=$2} END{if(t>0)printf \"RAM %.0f%%  \",100*(t-a)/t}' /proc/meminfo 2>/dev/null; "
-                    + "awk '{printf \"Load %s  \",$1}' /proc/loadavg 2>/dev/null; "
-                    + "df -P / 2>/dev/null | awk 'NR==2{printf \"Disk %s  \",$5}'; "
-                    + "awk '{if($3>0)printf \"FD %s/%s (%.0f%%)\\n\",$1-$2,$3,100*($1-$2)/$3}' /proc/sys/fs/file-nr 2>/dev/null");
+                    + "nc_sample() { awk '/^cpu /{printf \"C %.0f %.0f\\n\",$2+$3+$4+$5+$6+$7+$8+$9,$5+$6}' /proc/stat; "
+                    + "awk 'NR>2{sub(/^[ \\t]+/, \"\"); split($0,a,\":\"); if(a[1]!=\"lo\" && a[1]!~/^(veth|docker|br-)/){split(a[2],f); rx+=f[1]; tx+=f[9]}} END{printf \"N %.0f %.0f\\n\",rx,tx}' /proc/net/dev; "
+                    + "awk '{print \"U\",$1}' /proc/uptime; }; "
+                    + "nc_sample 2>/dev/null; sleep 1; nc_sample 2>/dev/null; "
+                    + "echo \"CORES $(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null)\"; "
+                    + "awk '/^MemTotal:/{t=$2} /^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c+=$2} /^SReclaimable:/{c+=$2} END{printf \"M %.0f %.0f %.0f %.0f\\n\",t,f,b,c}' /proc/meminfo 2>/dev/null; "
+                    + "df -P -k / 2>/dev/null | awk 'NR==2{print \"D\",$2,$3,$5}'; "
+                    + "awk '{printf \"F %.0f %s\\n\",$1-$2,$3}' /proc/sys/fs/file-nr 2>/dev/null");
             channel.setInputStream(null);
             InputStream result = channel.getInputStream();
+            long requested = System.nanoTime();
             channel.connect(TIMEOUT_MS);
+            long latency = Math.max(0, (System.nanoTime() - requested + 500_000) / 1_000_000);
             java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
             byte[] buffer = new byte[512];
             long deadline = android.os.SystemClock.elapsedRealtime() + TIMEOUT_MS;
@@ -277,16 +320,11 @@ public final class SshTerminalSession implements AutoCloseable {
                     Thread.sleep(100);
                 }
             }
-            String value = new String(data.toByteArray(), StandardCharsets.UTF_8).trim();
-            if (value.startsWith("NETCATTY_OS=")) {
-                int end = value.indexOf('\n');
-                String distro = (end < 0 ? value.substring(12) : value.substring(12, end)).trim();
-                if (distro.matches("[A-Za-z0-9._-]{1,40}") && !closed.get()) listener.onDistro(distro);
-                value = end < 0 ? "" : value.substring(end + 1).trim();
-            }
-            if (!closed.get()) listener.onStats(value.isEmpty() ? "Server stats unavailable" : value);
+            ServerStats parsed = ServerStats.parse(new String(data.toByteArray(), StandardCharsets.UTF_8), latency);
+            if (!closed.get() && !parsed.distro.isEmpty()) listener.onDistro(parsed.distro);
+            if (!closed.get()) listener.onStats(parsed.isEmpty() ? null : parsed);
         } catch (Exception ignored) {
-            if (!closed.get()) listener.onStats("Server stats unavailable");
+            if (!closed.get()) listener.onStats(null);
         } finally {
             if (channel != null) channel.disconnect();
         }
@@ -355,6 +393,8 @@ public final class SshTerminalSession implements AutoCloseable {
                     }
                     ptyCapture = capture;
                     ptyPrompt.userInput();
+                    activity.submit();
+                    reportBusy();
                     if (ptyDisplayFilter != null) {
                         byte[] remaining = ptyDisplayFilter.drain();
                         if (remaining.length > 0) listener.onOutput(remaining);
@@ -436,6 +476,8 @@ public final class SshTerminalSession implements AutoCloseable {
             ptyCapture = null;
             OutputStream stream = input;
             if (stream == null || closed.get()) return;
+            activity.input(bytes);
+            reportBusy();
             byte[] copy = bytes.clone();
             pendingUserWrites++;
             try {
@@ -499,7 +541,13 @@ public final class SshTerminalSession implements AutoCloseable {
 
     @Override public synchronized void close() {
         if (!closed.compareAndSet(false, true)) return;
-        synchronized (ptyStateLock) { ptyReadiness.userInput(); ptyPrompt.userInput(); ptyCapture = null; }
+        synchronized (ptyStateLock) {
+            ptyReadiness.userInput();
+            ptyPrompt.userInput();
+            ptyCapture = null;
+            activity.closed();
+            reportBusy();
+        }
         writer.shutdownNow();
         displayTimer.shutdownNow();
         stats.shutdownNow();
@@ -520,7 +568,7 @@ public final class SshTerminalSession implements AutoCloseable {
                     if (closed.get()) return NOT_INCLUDED;
                     if (saved != null) return saved.equals(fingerprint) ? OK : CHANGED;
                 }
-                if (!listener.confirmHost("Verify this host key with the server administrator before trusting it.\n\n"
+                if (!listener.confirmHost(Tr.t("Verify this host key with the server administrator before trusting it.") + "\n\n"
                         + host + "\n" + fingerprint)) return NOT_INCLUDED;
 
                 synchronized (PIN_LOCK) {

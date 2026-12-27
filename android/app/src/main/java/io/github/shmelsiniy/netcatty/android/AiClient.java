@@ -25,9 +25,9 @@ final class AiClient {
     private volatile HttpsURLConnection activeConnection;
 
     AiClient(String baseUrl, String model, String key, String format, String reasoning) {
-        if (!reasoning.matches("default|low|medium|high")) throw new IllegalArgumentException("Unsupported reasoning level.");
+        if (!reasoning.matches("default|low|medium|high")) throw new IllegalArgumentException(Tr.t("Unsupported reasoning level."));
         this.reasoning = reasoning;
-        if (!"openai".equals(format) && !"anthropic".equals(format)) throw new IllegalArgumentException("Unsupported API format.");
+        if (!"openai".equals(format) && !"anthropic".equals(format)) throw new IllegalArgumentException(Tr.t("Unsupported API format."));
         this.format = format;
         this.baseUrl = baseUrl.trim().replaceFirst("/+$", "");
         this.model = model.trim();
@@ -44,10 +44,10 @@ final class AiClient {
                     : (this.baseUrl.endsWith("/chat/completions") ? "" : "/chat/completions");
             endpoint = suffix.isEmpty() ? uri.toURL() : new URI(this.baseUrl + suffix).toURL();
         } catch (Exception invalid) {
-            throw new IllegalArgumentException("Enter an HTTPS base URL without credentials, query or fragment.");
+            throw new IllegalArgumentException(Tr.t("Enter an HTTPS base URL without credentials, query or fragment."));
         }
-        if (this.model.isEmpty()) throw new IllegalArgumentException("Enter a model ID.");
-        if (!this.key.matches("[!-~]*")) throw new IllegalArgumentException("Check the API key for spaces or line breaks.");
+        if (this.model.isEmpty()) throw new IllegalArgumentException(Tr.t("Enter a model ID."));
+        if (!this.key.matches("[!-~]*")) throw new IllegalArgumentException(Tr.t("Check the API key for spaces or line breaks."));
     }
 
     JSONObject settings() throws JSONException {
@@ -60,8 +60,8 @@ final class AiClient {
 
     String reply(JSONArray messages) throws IOException, JSONException {
         Turn turn = complete(messages, null);
-        if (turn.calls.length() != 0) throw new ProviderError("Unexpected tool call.");
-        if (turn.text.trim().isEmpty()) throw new ProviderError("The provider returned no text.");
+        if (turn.calls.length() != 0) throw new ProviderError(Tr.t("Unexpected tool call."));
+        if (turn.text.trim().isEmpty()) throw new ProviderError(Tr.t("The provider returned no text."));
         return turn.text;
     }
 
@@ -118,11 +118,11 @@ final class AiClient {
     Turn complete(JSONArray messages, JSONArray tools) throws IOException, JSONException {
         JSONObject payload = buildPayload(messages, tools);
         byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
-        if (body.length > 1024 * 1024) throw new ProviderError("Conversation is too large. Start a new chat.");
+        if (body.length > 1024 * 1024) throw new ProviderError(Tr.t("Conversation is too large. Start a new chat."));
         HttpsURLConnection connection = (HttpsURLConnection) endpoint.openConnection();
         activeConnection = connection;
         try {
-            if (Thread.currentThread().isInterrupted()) throw new IOException("Request cancelled.");
+            if (Thread.currentThread().isInterrupted()) throw new IOException(Tr.t("Request cancelled."));
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(15000);
             connection.setReadTimeout(60000);
@@ -142,21 +142,21 @@ final class AiClient {
             if (status != 200) {
                 String detail;
                 switch (status) {
-                    case 400: detail = "Check the model ID and request settings. If reasoning is unsupported, select provider default."; break;
-                    case 401: case 403: detail = "Check the API key and account permissions."; break;
-                    case 402: detail = "Check the provider account balance."; break;
-                    case 404: detail = "Check the base URL and model ID."; break;
-                    case 429: detail = "Rate limit reached. Try again later."; break;
-                    default: detail = "Check the provider status and settings.";
+                    case 400: detail = Tr.t("Check the model ID and request settings. If reasoning is unsupported, select provider default."); break;
+                    case 401: case 403: detail = Tr.t("Check the API key and account permissions."); break;
+                    case 402: detail = Tr.t("Check the provider account balance."); break;
+                    case 404: detail = Tr.t("Check the base URL and model ID."); break;
+                    case 429: detail = Tr.t("Rate limit reached. Try again later."); break;
+                    default: detail = Tr.t("Check the provider status and settings.");
                 }
-                throw new ProviderError("Provider returned HTTP " + status + ". " + detail);
+                throw new ProviderError(Tr.f("Provider returned HTTP %d.", status) + " " + detail);
             }
             try (InputStream input = connection.getInputStream()) {
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 byte[] buffer = new byte[8192];
                 int count;
                 while ((count = input.read(buffer)) != -1) {
-                    if (bytes.size() + count > 1024 * 1024) throw new ProviderError("Response exceeds 1 MB.");
+                    if (bytes.size() + count > 1024 * 1024) throw new ProviderError(Tr.t("Response exceeds 1 MB."));
                     bytes.write(buffer, 0, count);
                 }
                 return parseTurn(new JSONObject(bytes.toString("UTF-8")), format);
@@ -187,7 +187,7 @@ final class AiClient {
                 if ("text".equals(block.optString("type"))) text.append(block.optString("text", ""));
                 else if ("tool_use".equals(block.optString("type"))) {
                     if (!(block.opt("id") instanceof String) || !(block.opt("name") instanceof String))
-                        throw new ProviderError("Invalid tool identity.");
+                        throw new ProviderError(Tr.t("Invalid tool identity."));
                     calls.put(new JSONObject().put("id", block.getString("id"))
                             .put("name", block.getString("name")).put("arguments", block.getJSONObject("input")));
                 }
@@ -200,33 +200,33 @@ final class AiClient {
             if (content instanceof String) text.append((String) content);
             Object callsValue = assistant.opt("tool_calls");
             if (callsValue != null && callsValue != JSONObject.NULL && !(callsValue instanceof JSONArray))
-                throw new ProviderError("Invalid tool calls.");
+                throw new ProviderError(Tr.t("Invalid tool calls."));
             JSONArray rawCalls = assistant.optJSONArray("tool_calls");
             for (int i = 0; rawCalls != null && i < rawCalls.length(); i++) {
                 JSONObject call = rawCalls.getJSONObject(i);
-                if (!"function".equals(call.getString("type"))) throw new ProviderError("Unsupported tool type.");
+                if (!"function".equals(call.getString("type"))) throw new ProviderError(Tr.t("Unsupported tool type."));
                 JSONObject function = call.getJSONObject("function");
                 if (!(call.opt("id") instanceof String) || !(function.opt("name") instanceof String)
-                        || !(function.opt("arguments") instanceof String)) throw new ProviderError("Invalid tool call.");
+                        || !(function.opt("arguments") instanceof String)) throw new ProviderError(Tr.t("Invalid tool call."));
                 calls.put(new JSONObject().put("id", call.getString("id"))
                         .put("name", function.getString("name"))
                         .put("arguments", new JSONObject(function.getString("arguments"))));
             }
         }
         boolean toolStop = "anthropic".equals(format) ? "tool_use".equals(finishReason) : "tool_calls".equals(finishReason);
-        if ((calls.length() > 0) != toolStop) throw new ProviderError("Incomplete or invalid tool response.");
+        if ((calls.length() > 0) != toolStop) throw new ProviderError(Tr.t("Incomplete or invalid tool response."));
         if (!toolStop && !("anthropic".equals(format)
                 ? ("end_turn".equals(finishReason) || "stop_sequence".equals(finishReason))
                 : "stop".equals(finishReason))) {
-            throw new ProviderError("Provider response was incomplete (" + finishReason + ").");
+            throw new ProviderError(Tr.f("Provider response was incomplete (%s).", finishReason));
         }
-        if (calls.length() > 8) throw new ProviderError("Too many tool calls.");
+        if (calls.length() > 8) throw new ProviderError(Tr.t("Too many tool calls."));
         java.util.HashSet<String> ids = new java.util.HashSet<>();
         for (int i = 0; i < calls.length(); i++) {
             JSONObject call = calls.getJSONObject(i);
             String id = call.getString("id");
             if (id.isEmpty() || id.length() > 200 || !ids.add(id) || call.toString().length() > 16000)
-                throw new ProviderError("Invalid tool call.");
+                throw new ProviderError(Tr.t("Invalid tool call."));
         }
         return new Turn(assistant, text.toString(), calls);
     }

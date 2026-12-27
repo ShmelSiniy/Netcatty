@@ -9,9 +9,15 @@
     ? JSON.parse(NetcattyTerminal.preferences())
     : {};
   const palettes = window.netcattyDesktopThemes || {};
-  const theme = Object.hasOwn(palettes, settings.theme)
-    ? palettes[settings.theme]
-    : {
+  const strings = typeof NetcattyTerminal.strings === 'function'
+    ? JSON.parse(NetcattyTerminal.strings())
+    : {};
+  const tr = key => strings[key] || key;
+  document.documentElement.lang = strings.language || 'en';
+  document.getElementById('terminal').setAttribute('aria-label', tr('Terminal'));
+  document.getElementById('suggestions').setAttribute('aria-label', tr('Snippet suggestions'));
+  document.title = tr('Terminal');
+  const fallbackTheme = {
       background: '#0d1117', foreground: '#c9d1d9', cursor: '#58a6ff',
       selectionBackground: '#264f78', black: '#0d1117', red: '#ff7b72',
       green: '#3fb950', yellow: '#d29922', blue: '#58a6ff', magenta: '#bc8cff',
@@ -19,7 +25,11 @@
       brightRed: '#ffa198', brightGreen: '#56d364', brightYellow: '#e3b341',
       brightBlue: '#79c0ff', brightMagenta: '#d2a8ff', brightCyan: '#56d4dd',
       brightWhite: '#f0f6fc'
-    };
+  };
+  const themeFor = override => Object.hasOwn(palettes, override) ? palettes[override]
+    : Object.hasOwn(palettes, settings.theme) ? palettes[settings.theme] : fallbackTheme;
+  const theme = themeFor(typeof NetcattyTerminal.themeOverride === 'function'
+    ? NetcattyTerminal.themeOverride() : '');
   document.body.style.backgroundColor = theme.background;
   const terminal = new Terminal({
     allowProposedApi: true,
@@ -55,7 +65,7 @@
         .forEach(item => {
           const button = document.createElement('button');
           button.type = 'button';
-          button.textContent = (typeof item.label === 'string' ? item.label : 'Snippet') + ': ' + item.command;
+          button.textContent = (typeof item.label === 'string' ? item.label : tr('Snippet')) + ': ' + item.command;
           button.addEventListener('click', () => {
             if (!suggestionsAllowed() || !item.command.startsWith(typed)) return;
             const remainder = item.command.slice(typed.length);
@@ -205,6 +215,12 @@
     terminal.write('', () => NetcattyTerminal.aiContext(requestId, window.netcattyAiContext()));
   };
   window.netcattyFocus = () => terminal.focus();
+  window.netcattySetTheme = override => {
+    const next = themeFor(override);
+    terminal.options.theme = next;
+    document.body.style.backgroundColor = next.background;
+    NetcattyTerminal.palette(String(next.background), String(next.foreground), String(next.cursor));
+  };
   window.netcattyPaste = text => { terminal.paste(text); terminal.focus(); };
   window.netcattyPress = (kind, value) => {
     if (composed && !handledComposition) {
@@ -252,12 +268,12 @@
     selectionMenu.append(button);
     return button;
   }
-  const copy = menuButton('Copy', () => {
+  const copy = menuButton(tr('Copy'), () => {
     const text = terminal.getSelection();
     if (text) NetcattyTerminal.copyText(text);
     closeSelection();
   });
-  menuButton('Paste', () => {
+  menuButton(tr('Paste'), () => {
     closeSelection();
     NetcattyTerminal.pasteText();
   });
@@ -339,8 +355,8 @@
     });
     return handle;
   }
-  const startHandle = makeHandle('start', 'Selection start');
-  const endHandle = makeHandle('end', 'Selection end');
+  const startHandle = makeHandle('start', tr('Selection start'));
+  const endHandle = makeHandle('end', tr('Selection end'));
 
   function updateSelection() {
     selectionLayer.hidden = !menuAnchor;

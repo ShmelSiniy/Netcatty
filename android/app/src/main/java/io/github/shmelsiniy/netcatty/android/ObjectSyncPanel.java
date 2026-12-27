@@ -32,22 +32,22 @@ final class ObjectSyncPanel implements AutoCloseable {
         int pad = VaultStyle.dp(activity, 16);
         view.setPadding(pad, pad, pad, pad);
         TextView title = new TextView(activity);
-        title.setText(s3 ? "S3 compatible" : "WebDAV");
+        title.setText(s3 ? Tr.t("S3 compatible") : "WebDAV");
         title.setTextSize(17);
         title.setTextColor(VaultStyle.text(activity));
         view.addView(title);
         status = new TextView(activity);
         status.setTextColor(VaultStyle.muted(activity));
-        status.setText(s3 ? "Download from an HTTPS S3 endpoint (path-style)." : "Download from an HTTPS WebDAV endpoint (Basic authentication).");
+        status.setText(s3 ? Tr.t("Download from an HTTPS S3 endpoint (path-style).") : Tr.t("Download from an HTTPS WebDAV endpoint (Basic authentication)."));
         view.addView(status);
-        endpoint = field("HTTPS endpoint", false);
-        username = field(s3 ? "Access key ID" : "Username", false);
-        secret = field(s3 ? "Secret access key" : "Password", true);
-        region = s3 ? field("Region (for example, us-east-1)", false) : null;
-        bucket = s3 ? field("Bucket", false) : null;
-        prefix = s3 ? field("Prefix (optional)", false) : null;
-        passphrase = field("PC sync passphrase", true);
-        download = VaultStyle.button(activity, "Download vault", this::download, false);
+        endpoint = field(Tr.t("HTTPS endpoint"), false);
+        username = field(s3 ? Tr.t("Access key ID") : Tr.t("Username"), false);
+        secret = field(s3 ? Tr.t("Secret access key") : Tr.t("Password"), true);
+        region = s3 ? field(Tr.t("Region (for example, us-east-1)"), false) : null;
+        bucket = s3 ? field(Tr.t("Bucket"), false) : null;
+        prefix = s3 ? field(Tr.t("Prefix (optional)"), false) : null;
+        passphrase = field(Tr.t("PC sync passphrase"), true);
+        download = VaultStyle.button(activity, Tr.t("Download vault"), this::download, false);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = VaultStyle.dp(activity, 8);
         view.addView(download, params);
@@ -107,11 +107,11 @@ final class ObjectSyncPanel implements AutoCloseable {
         passphrase.getText().clear();
         if (address.isEmpty() || phrase.length == 0) {
             Arrays.fill(phrase, (char) 0);
-            status.setText("Enter the HTTPS endpoint and PC sync passphrase.");
+            status.setText(Tr.t("Enter the HTTPS endpoint and PC sync passphrase."));
             return;
         }
         download.setEnabled(false);
-        status.setText("Downloading encrypted vault…");
+        status.setText(Tr.t("Downloading encrypted vault…"));
         worker.execute(() -> {
             String result;
             try {
@@ -120,11 +120,12 @@ final class ObjectSyncPanel implements AutoCloseable {
                 if (closed || Thread.currentThread().isInterrupted()) return;
                 result = importer.save(body, phrase);
             } catch (java.security.GeneralSecurityException | org.json.JSONException failure) {
-                result = "Could not unlock the PC vault. Check the sync passphrase.";
+                result = Tr.t("Could not unlock the PC vault. Check the sync passphrase.");
             } catch (Exception failure) {
                 result = failure instanceof java.io.IOException && failure.getMessage() != null
                         && failure.getMessage().startsWith("Server returned HTTP ")
-                        ? failure.getMessage() : "Download failed. Check settings, HTTPS connection, and credentials.";
+                        ? Tr.f("Server returned HTTP %s.", failure.getMessage().replaceAll("[^0-9]", ""))
+                        : Tr.t("Download failed. Check settings, HTTPS connection, and credentials.");
             } finally {
                 Arrays.fill(phrase, (char) 0);
             }

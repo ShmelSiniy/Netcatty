@@ -86,7 +86,7 @@ final class SshKeyStore {
         try {
             pair = KeyPair.load(new JSch(), copy, null);
             if (pair == null) throw new IOException();
-            if (pair.isEncrypted()) return "Encrypted private key";
+            if (pair.isEncrypted()) return Tr.n("Encrypted private key");
             String type = pair.getKeyTypeString();
             if (type == null || type.isEmpty()) throw new IOException();
             return type;

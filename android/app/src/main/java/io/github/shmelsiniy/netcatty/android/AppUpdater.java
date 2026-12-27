@@ -45,7 +45,7 @@ final class AppUpdater implements AutoCloseable {
     void check(boolean manual) {
         if (busy || closed) return;
         busy = true;
-        if (manual) showProgress("Checking for updates…");
+        if (manual) showProgress(Tr.t("Checking for updates…"));
         worker.execute(() -> {
             try {
                 JSONObject release = new JSONObject(readText(API));
@@ -75,32 +75,32 @@ final class AppUpdater implements AutoCloseable {
                     busy = false;
                     dismissProgress();
                     if (foundUrl != null) showUpdate(foundName, foundUrl);
-                    else if (manual) message("Updates", "You have the latest Android version.");
+                    else if (manual) message(Tr.t("Updates"), Tr.t("You have the latest Android version."));
                 });
             } catch (Exception failure) {
                 main.post(() -> {
                     if (closed) return;
                     busy = false;
                     dismissProgress();
-                    if (manual) message("Updates", "Could not check for updates. Check your connection and try again.");
+                    if (manual) message(Tr.t("Updates"), Tr.t("Could not check for updates. Check your connection and try again."));
                 });
             }
         });
     }
 
     private void showUpdate(String version, String url) {
-        new VaultDialog.Builder(activity).setTitle("Update available")
+        new VaultDialog.Builder(activity).setTitle(Tr.t("Update available"))
                 .setMessage("Netcatty " + BuildConfig.VERSION_NAME + "  \u2192  " + version
-                        + "\n\nDownload the update and install it with Android?")
-                .setPositiveButton("Download and install", (dialog, which) -> download(url))
-                .setNegativeButton("Later", null)
+                        + "\n\n" + Tr.t("Download the update and install it with Android?"))
+                .setPositiveButton(Tr.t("Download and install"), (dialog, which) -> download(url))
+                .setNegativeButton(Tr.t("Later"), null)
                 .show();
     }
 
     private void download(String url) {
         if (busy || closed) return;
         busy = true;
-        showProgress("Downloading update…");
+        showProgress(Tr.t("Downloading update…"));
         worker.execute(() -> {
             File temp = new File(activity.getCacheDir(), "update-download.apk");
             try {
@@ -134,7 +134,7 @@ final class AppUpdater implements AutoCloseable {
                     if (closed) return;
                     busy = false;
                     dismissProgress();
-                    message("Update", "Download failed or the APK signature does not match this installation.");
+                    message(Tr.t("Update"), Tr.t("Download failed or the APK signature does not match this installation."));
                 });
             }
         });
@@ -144,16 +144,16 @@ final class AppUpdater implements AutoCloseable {
         if (closed) return;
         if (!activity.getPackageManager().canRequestPackageInstalls()) {
             awaitingPermission = true;
-            new VaultDialog.Builder(activity).setTitle("Allow installation")
-                    .setMessage("Allow Netcatty to install updates in Android settings, then return to the app.")
-                    .setNegativeButton("Cancel", (dialog, which) -> awaitingPermission = false)
-                    .setPositiveButton("Settings", (dialog, which) -> {
+            new VaultDialog.Builder(activity).setTitle(Tr.t("Allow installation"))
+                    .setMessage(Tr.t("Allow Netcatty to install updates in Android settings, then return to the app."))
+                    .setNegativeButton(Tr.t("Cancel"), (dialog, which) -> awaitingPermission = false)
+                    .setPositiveButton(Tr.t("Settings"), (dialog, which) -> {
                         try {
                             activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                                     Uri.parse("package:" + activity.getPackageName())));
                         } catch (Exception failure) {
                             awaitingPermission = false;
-                            message("Update", "Could not open Android installation settings.");
+                            message(Tr.t("Update"), Tr.t("Could not open Android installation settings."));
                         }
                     }).show();
             return;
@@ -165,7 +165,7 @@ final class AppUpdater implements AutoCloseable {
         try {
             activity.startActivity(intent);
         } catch (Exception failure) {
-            message("Update", "Could not open the Android package installer.");
+            message(Tr.t("Update"), Tr.t("Could not open the Android package installer."));
         }
     }
 
@@ -259,7 +259,7 @@ final class AppUpdater implements AutoCloseable {
     }
 
     private void message(String title, String text) {
-        new VaultDialog.Builder(activity).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
+        new VaultDialog.Builder(activity).setTitle(title).setMessage(text).setPositiveButton(Tr.t("OK"), null).show();
     }
 
     @Override public void close() {

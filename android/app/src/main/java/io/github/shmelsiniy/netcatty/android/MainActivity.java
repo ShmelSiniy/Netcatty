@@ -52,8 +52,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
-    private static final String APPEARANCE_PREFS = "appearance";
-    private static final String DARK_THEME = "dark";
     private static final String SHOW_SETTINGS = "showSettings";
     private static final String TERMINAL_URL = "file:///android_asset/terminal/index.html";
     private static final int TERMINAL_BACKGROUND = 0xff0d1117;
@@ -103,7 +101,7 @@ public final class MainActivity extends Activity {
     private boolean terminalsSideBySide;
     private View terminalsDivider;
     private TextView status;
-    private TextView serverStatsView;
+    private StatsBar statsBar;
     private LinearLayout statusRow;
     private EditText hostField;
     private EditText portField;
@@ -122,19 +120,21 @@ public final class MainActivity extends Activity {
     private volatile boolean destroyed;
 
     @Override protected void attachBaseContext(Context base) {
-        boolean dark = base.getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE)
-                .getBoolean(DARK_THEME, false);
+        Lang.init(base);
+        ThemePalette palette = Appearance.read(base)
+                .palette(Appearance.night(base.getResources().getConfiguration()));
+        VaultStyle.use(palette);
         Configuration override = new Configuration();
         int uiMode = base.getResources().getConfiguration().uiMode;
         override.uiMode = (uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
-                | (dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
+                | (palette.dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO);
         super.attachBaseContext(base.createConfigurationContext(override));
     }
 
-    private static final String BOOTSTRAP_NOTE = "Auto mode: this terminal's shell is not verified yet. "
+    private static final String BOOTSTRAP_NOTE = Tr.n("Auto mode: this terminal's shell is not verified yet. "
             + "Confirm this command once; it also marks this shell's prompt so further commands in this shell "
             + "run without confirmation. If you are inside a nested SSH/su/sudo shell, the prompt can only be "
-            + "verified after you approve a command there.";
+            + "verified after you approve a command there.");
 
     /** Shows the command approval dialog and blocks until answered; true when the user chose Run. */
     private boolean askCommandApproval(String title, String command, String extra,
@@ -149,7 +149,8 @@ public final class MainActivity extends Activity {
             LinearLayout box = new LinearLayout(MainActivity.this);
             box.setOrientation(LinearLayout.VERTICAL);
             TextView header = VaultDialog.message(MainActivity.this,
-                    lines + (lines == 1 ? " line, " : " lines, ") + command.length() + " characters");
+                    lines == 1 ? Tr.f("%1$d line, %2$d characters", lines, command.length())
+                            : Tr.f("%1$d lines, %2$d characters", lines, command.length()));
             box.addView(header);
             TextView body = new TextView(MainActivity.this);
             body.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -163,10 +164,10 @@ public final class MainActivity extends Activity {
             bodyParams.topMargin = dp(8);
             box.addView(body, bodyParams);
             TextView note = VaultDialog.message(MainActivity.this, (extra == null ? "" : extra + "\n\n")
-                    + "Runs in the current terminal. "
+                    + Tr.t("Runs in the current terminal. "
                     + "On shells without prompt integration, readiness is estimated. "
                     + "Check that the shell prompt is empty and no program is waiting for input. "
-                    + "Scroll to the end to enable Run.");
+                    + "Scroll to the end to enable Run."));
             note.setPadding(0, dp(8), 0, 0);
             box.addView(note);
             ScrollView scroller = new ScrollView(MainActivity.this);
@@ -174,8 +175,8 @@ public final class MainActivity extends Activity {
             VaultDialog prompt = new VaultDialog.Builder(MainActivity.this)
                     .setTitle(title)
                     .setView(scroller)
-                    .setNegativeButton("Deny", (d, which) -> answered.countDown())
-                    .setPositiveButton("Run", (d, which) -> { allowed.set(true); answered.countDown(); })
+                    .setNegativeButton(Tr.t("Deny"), (d, which) -> answered.countDown())
+                    .setPositiveButton(Tr.t("Run"), (d, which) -> { allowed.set(true); answered.countDown(); })
                     .setOnCancelListener(d -> answered.countDown()).create();
             prompt.setOnShowListener(d -> {
                 android.widget.Button run = prompt.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
@@ -221,12 +222,8 @@ public final class MainActivity extends Activity {
         statusRow.addView(status, new LinearLayout.LayoutParams(dp(190), -2));
         HorizontalScrollView statsScroll = new HorizontalScrollView(this);
         statsScroll.setHorizontalScrollBarEnabled(false);
-        serverStatsView = label("", 12);
-        serverStatsView.setMaxLines(1);
-        serverStatsView.setEllipsize(null);
-        serverStatsView.setTextColor(VaultStyle.text(this));
-        serverStatsView.setPadding(dp(4), dp(4), dp(12), dp(4));
-        statsScroll.addView(serverStatsView, new android.widget.FrameLayout.LayoutParams(
+        statsBar = new StatsBar(this);
+        statsScroll.addView(statsBar, new android.widget.FrameLayout.LayoutParams(
                 android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
         statusRow.addView(statsScroll, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(statusRow, insetParams(-2, 0, 0));
@@ -248,8 +245,8 @@ public final class MainActivity extends Activity {
         terminalAi = column();
         terminalStack.addView(terminalAi, new LinearLayout.LayoutParams(-1, 0, aiWeight));
         aiDivider = new View(this);
-        aiDivider.setBackgroundColor(0xff506881);
-        aiDivider.setContentDescription("Drag to resize AI");
+        aiDivider.setBackgroundColor(VaultStyle.divider(this));
+        aiDivider.setContentDescription(Tr.t("Drag to resize AI"));
         terminalStack.addView(aiDivider, new LinearLayout.LayoutParams(-1, dp(12)));
         aiDivider.setOnTouchListener((view, event) -> {
             switch (event.getActionMasked()) {
@@ -274,8 +271,8 @@ public final class MainActivity extends Activity {
         terminalView.setBackgroundColor(TERMINAL_BACKGROUND);
         terminalStack.addView(terminalView, new LinearLayout.LayoutParams(-1, 0, 1));
         terminalsDivider = new View(this);
-        terminalsDivider.setBackgroundColor(0xff506881);
-        terminalsDivider.setContentDescription("Drag to resize terminal split");
+        terminalsDivider.setBackgroundColor(VaultStyle.divider(this));
+        terminalsDivider.setContentDescription(Tr.t("Drag to resize terminal split"));
         terminalsDivider.setOnTouchListener((view, event) -> {
             switch (event.getActionMasked()) {
                 case android.view.MotionEvent.ACTION_DOWN: return true;
@@ -343,19 +340,19 @@ public final class MainActivity extends Activity {
                     }
                     @Override public String execute(String command, boolean requireApproval) throws Exception {
                         if (!isActive()) throw new IOException("Session is no longer active.");
-                        if (requireApproval && !askCommandApproval("Run on " + item.title(), command, null, this::isActive)) return null;
+                        if (requireApproval && !askCommandApproval(Tr.f("Run on %s", item.title()), command, null, this::isActive)) return null;
                         if (!isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                        progress.accept("Preparing command for " + item.title() + ": " + command);
+                        progress.accept(Tr.f("Preparing command for %1$s: %2$s", item.title(), command));
                         String result;
                         try {
                             result = item.session.executeAgentInPty(command, this::isActive, requireApproval);
                         } catch (AgentLoop.BootstrapRequired unverified) {
-                            if (!askCommandApproval("Run on " + item.title(), command, BOOTSTRAP_NOTE, this::isActive)) return null;
+                            if (!askCommandApproval(Tr.f("Run on %s", item.title()), command, Tr.t(BOOTSTRAP_NOTE), this::isActive)) return null;
                             if (!isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
                             result = item.session.executeAgentInPty(command, this::isActive, true);
                         }
                         if (!isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                        progress.accept("Result from " + item.title() + ":\n" + result);
+                        progress.accept(Tr.f("Result from %s:", item.title()) + "\n" + result);
                         return result;
                     }
                 };
@@ -403,6 +400,7 @@ public final class MainActivity extends Activity {
         renderWorkspace();
         updateSessionViews();
         setContentView(root);
+        VaultStyle.applyWindow(getWindow());
         root.setFocusableInTouchMode(true);
         root.requestFocus();
         keyboardWatcher = this::watchKeyboard;
@@ -418,9 +416,9 @@ public final class MainActivity extends Activity {
         form.setPadding(dp(16), dp(14), dp(16), dp(16));
         formView.addView(form);
         LinearLayout heading = row();
-        editorTitle = heading("New Host");
+        editorTitle = heading(Tr.t("New Host"));
         heading.addView(editorTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        heading.addView(button("Close", () -> {
+        heading.addView(button(Tr.t("Close"), () -> {
             hideKeyboard();
             passwordField.setText("");
             editing = false;
@@ -428,18 +426,18 @@ public final class MainActivity extends Activity {
         }));
         form.addView(heading);
 
-        hostField = field(form, "Hostname or IP address",
+        hostField = field(form, Tr.t("Hostname or IP address"),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        portField = field(form, "Port", InputType.TYPE_CLASS_NUMBER);
+        portField = field(form, Tr.t("Port"), InputType.TYPE_CLASS_NUMBER);
         portField.setText("22");
-        userField = field(form, "Username",
+        userField = field(form, Tr.t("Username"),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        passwordField = field(form, "SSH password",
+        passwordField = field(form, Tr.t("SSH password"),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         passwordField.setSaveEnabled(false);
         form.addView(keychain.selector(passwordField));
         rememberCredentials = new android.widget.CheckBox(this);
-        rememberCredentials.setText("Remember credentials for this host");
+        rememberCredentials.setText(Tr.t("Remember credentials for this host"));
         rememberCredentials.setTextColor(VaultStyle.text(this));
         VaultStyle.styleCheckBox(rememberCredentials);
         rememberCredentials.setMinHeight(dp(48));
@@ -465,11 +463,11 @@ public final class MainActivity extends Activity {
 
         LinearLayout actions = row();
         actions.setPadding(0, dp(12), 0, 0);
-        connectButton = primaryButton("Connect", this::startConnection);
+        connectButton = primaryButton(Tr.t("Connect"), this::startConnection);
         actions.addView(connectButton);
-        actions.addView(button("Save host", this::saveProfile));
+        actions.addView(button(Tr.t("Save host"), this::saveProfile));
         form.addView(actions);
-        removeHost = button("Remove saved host", this::removeSelectedProfile);
+        removeHost = button(Tr.t("Remove saved host"), this::removeSelectedProfile);
         VaultStyle.makeDestructive(removeHost);
         removeHost.setVisibility(View.GONE);
         form.addView(removeHost);
@@ -508,8 +506,8 @@ public final class MainActivity extends Activity {
                 refreshVisibleData();
             }
         });
-        return "Downloaded " + hosts.length() + " SSH hosts and " + snippets.length()
-                + " snippets. Terminal settings updated.";
+        return Tr.f("Downloaded %1$d SSH hosts and %2$d snippets. Terminal settings updated.",
+                hosts.length(), snippets.length());
     }
 
     private void ensureActive() {
@@ -556,17 +554,17 @@ public final class MainActivity extends Activity {
         String user = profile.user;
         int port = profile.port;
         if (!host.matches("[A-Za-z0-9._:%-]+")) {
-            hostField.setError("Enter a hostname or IP address");
+            hostField.setError(Tr.t("Enter a hostname or IP address"));
             hostField.requestFocus();
             return null;
         }
         if (port < 1 || port > 65535) {
-            portField.setError("Enter a port from 1 to 65535");
+            portField.setError(Tr.t("Enter a port from 1 to 65535"));
             portField.requestFocus();
             return null;
         }
         if (user.isEmpty() || user.matches(".*[\\p{Cntrl}].*")) {
-            userField.setError("Enter a valid username");
+            userField.setError(Tr.t("Enter a valid username"));
             userField.requestFocus();
             return null;
         }
@@ -577,7 +575,7 @@ public final class MainActivity extends Activity {
         String hint = "";
         if (rememberCredentials.isChecked() && !keychain.isSavedKeyUnavailable()
                 && hostSecrets.find(keyPreference(typedProfile()), keychain.selectedKeyId()) != null) {
-            hint = "Saved \u2014 leave empty to use it";
+            hint = Tr.t("Saved \u2014 leave empty to use it");
         }
         passwordField.setHint(hint);
     }
@@ -602,7 +600,7 @@ public final class MainActivity extends Activity {
         try {
             for (int i = 0; i < list.length(); i++) {
                 if (i != selectedLocalIndex && profile.matches(Profile.fromJson(list.getJSONObject(i)))) {
-                    status.setText("Host already saved");
+                    status.setText(Tr.t("Host already saved"));
                     return;
                 }
             }
@@ -617,13 +615,13 @@ public final class MainActivity extends Activity {
             if (previous != null && !keyPreference(previous).equals(keyPreference(profile))) {
                 forgetCredentials(previous);
             }
-            status.setText("Host saved");
+            status.setText(Tr.t("Host saved"));
             editing = false;
             passwordField.setText("");
             hideKeyboard();
             renderWorkspace();
         } catch (JSONException ignored) {
-            status.setText("Unable to save host");
+            status.setText(Tr.t("Unable to save host"));
         }
     }
 
@@ -633,8 +631,10 @@ public final class MainActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
+        VaultStyle.applyWindow(getWindow());
         if (wideWorkspace() != wideLayoutOnScreen) renderWorkspace();
         updateSessionViews();
+        followSystemTheme();
     }
 
     private static final class RetainedSync {
@@ -653,52 +653,66 @@ public final class MainActivity extends Activity {
 
     private void showAbout() {
         new VaultDialog.Builder(this)
-                .setTitle("About Netcatty")
-                .setMessage("Netcatty for Android\nVersion " + BuildConfig.VERSION_NAME
+                .setTitle(Tr.t("About Netcatty"))
+                .setMessage(Tr.f("Netcatty for Android\nVersion %s", BuildConfig.VERSION_NAME)
                         + "\n\nGitHub\nhttps://github.com/ShmelSiniy/Netcatty")
-                .setNegativeButton("Close", null)
-                .setPositiveButton("Open GitHub", (dialog, which) -> {
+                .setNegativeButton(Tr.t("Close"), null)
+                .setPositiveButton(Tr.t("Open GitHub"), (dialog, which) -> {
                     try {
                         startActivity(new Intent(Intent.ACTION_VIEW,
                                 android.net.Uri.parse("https://github.com/ShmelSiniy/Netcatty")));
                     } catch (android.content.ActivityNotFoundException failure) {
-                        status.setText("No browser available.");
+                        status.setText(Tr.t("No browser available."));
                     }
                 }).show();
     }
 
-    private void chooseTheme() {
-        boolean dark = VaultStyle.isDark(this);
-        new VaultDialog.Builder(this).setTitle("Theme")
-                .setSingleChoiceItems(new String[] {"Light", "Dark"}, dark ? 1 : 0, (dialog, choice) -> {
-                    dialog.dismiss();
-                    if ((choice == 1) != dark) changeTheme(choice == 1);
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+    private boolean syncBusy() {
+        return githubPanel.isBusy() || webdavPanel.isBusy() || s3Panel.isBusy();
     }
 
-    private void changeTheme(boolean dark) {
-        if (githubPanel.isBusy() || webdavPanel.isBusy() || s3Panel.isBusy()) {
-            new VaultDialog.Builder(this).setMessage("Wait for sync to finish before changing the theme.")
-                    .setPositiveButton("OK", null)
+    private void restartApp(Runnable write, String title, String message, String action) {
+        if (syncBusy()) {
+            new VaultDialog.Builder(this).setMessage(Tr.t("Wait for sync to finish before changing this setting."))
+                    .setPositiveButton(Tr.t("OK"), null)
                     .show();
             return;
         }
+        Runnable apply = () -> {
+            write.run();
+            recreate();
+        };
         if (sessions.isEmpty()) {
-            applyTheme(dark);
+            apply.run();
         } else {
-            new VaultDialog.Builder(this).setTitle("Change theme?")
-                    .setMessage("Changing the theme will close your open terminals.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Change theme", (dialog, choice) -> applyTheme(dark))
+            new VaultDialog.Builder(this).setTitle(title)
+                    .setMessage(message)
+                    .setNegativeButton(Tr.t("Cancel"), null)
+                    .setPositiveButton(action, (dialog, choice) -> apply.run())
                     .show();
         }
     }
 
-    private void applyTheme(boolean dark) {
-        getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE).edit().putBoolean(DARK_THEME, dark).apply();
-        recreate();
+    private void followSystemTheme() {
+        if (destroyed || isFinishing() || !sessions.isEmpty() || syncBusy()) return;
+        ThemePalette next = Appearance.read(this)
+                .palette(Appearance.night(android.content.res.Resources.getSystem().getConfiguration()));
+        if (!next.signature().equals(VaultStyle.current().signature())) recreate();
+    }
+
+    private AppearancePanel.Host appearanceHost() {
+        return new AppearancePanel.Host() {
+            @Override public void restart(Runnable write, String title, String message, String action) {
+                restartApp(write, title, message, action);
+            }
+            @Override public void refresh() { renderWorkspace(); }
+            @Override public void terminalThemeChanged(String id) {
+                for (Connection item : sessions.values()) {
+                    if (item.ownsWeb()) item.web.evaluateJavascript(
+                            "window.netcattySetTheme && window.netcattySetTheme(" + JSONObject.quote(id) + ")", null);
+                }
+            }
+        };
     }
 
     @Override protected void onResume() {
@@ -750,13 +764,13 @@ public final class MainActivity extends Activity {
             brand.addView(wordmark);
             navigation.addView(brand);
         }
-        navigate(navigation, "Hosts", Page.HOSTS, R.drawable.vault_host, wide);
-        navigate(navigation, "Keychain", Page.KEYCHAIN, R.drawable.vault_key, wide);
-        navigate(navigation, "Snippets", Page.SNIPPETS, R.drawable.vault_snippet, wide);
-        navigate(navigation, "Sessions", Page.WORKSPACES, R.drawable.vault_host, wide);
-        navigate(navigation, "AI", Page.CATTY, R.drawable.vault_snippet, wide);
+        navigate(navigation, Tr.t("Hosts"), Page.HOSTS, R.drawable.vault_host, wide);
+        navigate(navigation, Tr.t("Keychain"), Page.KEYCHAIN, R.drawable.vault_key, wide);
+        navigate(navigation, Tr.t("Snippets"), Page.SNIPPETS, R.drawable.vault_snippet, wide);
+        navigate(navigation, Tr.t("Sessions"), Page.WORKSPACES, R.drawable.vault_host, wide);
+        navigate(navigation, Tr.t("AI"), Page.CATTY, R.drawable.vault_snippet, wide);
         if (wide) navigation.addView(new View(this), new LinearLayout.LayoutParams(0, 0, 1));
-        navigate(navigation, "Settings", Page.SETTINGS, R.drawable.vault_gear, wide);
+        navigate(navigation, Tr.t("Settings"), Page.SETTINGS, R.drawable.vault_gear, wide);
 
         pageBody = column();
         pageBody.setBackground(VaultStyle.glass(this, true));
@@ -765,21 +779,21 @@ public final class MainActivity extends Activity {
                 : new LinearLayout.LayoutParams(-1, 0, 1));
         if (page == Page.SETTINGS) {
             LinearLayout content = scrollContent(pageBody);
-            TextView title = heading("Settings");
+            TextView title = heading(Tr.t("Settings"));
             title.setPadding(0, dp(4), 0, dp(12));
             content.addView(title);
-            TextView appearance = label("Appearance", 15);
+            TextView appearance = label(Tr.t("Appearance"), 15);
             appearance.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
             appearance.setPadding(0, dp(8), 0, dp(8));
             content.addView(appearance);
-            content.addView(button(VaultStyle.isDark(this) ? "Theme · Dark" : "Theme · Light", this::chooseTheme));
-            content.addView(button("Check for updates", () -> updater.check(true)));
-            content.addView(button("About", this::showAbout));
-            content.addView(button("AI providers", () -> {
+            new AppearancePanel(this, appearanceHost()).render(content);
+            content.addView(button(Tr.t("Check for updates"), () -> updater.check(true)));
+            content.addView(button(Tr.t("About"), this::showAbout));
+            content.addView(button(Tr.t("AI providers"), () -> {
                 page = Page.AI_SETTINGS;
                 renderWorkspace();
             }));
-            TextView syncTitle = label("Cloud sync", 15);
+            TextView syncTitle = label(Tr.t("Cloud sync"), 15);
             syncTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
             syncTitle.setPadding(0, dp(20), 0, dp(10));
             content.addView(syncTitle);
@@ -838,9 +852,10 @@ public final class MainActivity extends Activity {
             item.setPadding(0, 0, 0, 0);
             item.setTextSize(12);
             item.setSingleLine(true);
+            item.setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
             if (destination == Page.SETTINGS) {
                 item.setText("");
-                item.setContentDescription("Settings");
+                item.setContentDescription(Tr.t("Settings"));
             }
         }
         if (wide) {
@@ -886,8 +901,8 @@ public final class MainActivity extends Activity {
         tools.setPadding(dp(10), dp(7), dp(10), 0);
         EditText search = new EditText(this);
         search.setSingleLine(true);
-        search.setHint("Find a host");
-        search.setContentDescription("Find a host");
+        search.setHint(Tr.t("Find a host"));
+        search.setContentDescription(Tr.t("Find a host"));
         VaultStyle.styleField(search);
         search.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.vault_search, 0, 0, 0);
         search.setCompoundDrawableTintList(ColorStateList.valueOf(VaultStyle.muted(this)));
@@ -902,8 +917,8 @@ public final class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable value) {}
         });
         tools.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
-        tools.addView(primaryButton("+ New Host", () -> openEditor(null, "", -1)));
-        tools.addView(button("Select hosts", this::selectHosts));
+        tools.addView(primaryButton(Tr.t("+ New Host"), () -> openEditor(null, "", -1)));
+        tools.addView(button(Tr.t("Select hosts"), this::selectHosts));
         hosts.addView(tools);
         hostList = scrollContent(hosts);
         updateHostList();
@@ -925,7 +940,7 @@ public final class MainActivity extends Activity {
             }
         }
         if (hasHiddenHosts) {
-            hostList.addView(button("Restore removed PC hosts", () -> {
+            hostList.addView(button(Tr.t("Restore removed PC hosts"), () -> {
                 java.util.Set<String> remaining = hiddenImportedHosts();
                 JSONArray current = desktopData.optJSONArray("profiles");
                 for (int i = 0; current != null && i < current.length(); i++) {
@@ -941,7 +956,7 @@ public final class MainActivity extends Activity {
             try {
                 Profile profile = Profile.fromJson(local.getJSONObject(i));
                 int index = i;
-                addHostRow(grouped, "Hosts", profile.host, profile, query, index, false, detectedDistro(profile), null);
+                addHostRow(grouped, Tr.n("Hosts"), profile.host, profile, query, index, false, detectedDistro(profile), null);
             } catch (JSONException ignored) {}
         }
         JSONArray imported = desktopData.optJSONArray("profiles");
@@ -953,12 +968,12 @@ public final class MainActivity extends Activity {
             String distro = hostDistro(item);
             String detected = detectedDistro(profile);
             if (!"manual".equals(item.optString("distroMode")) && !detected.isEmpty()) distro = detected;
-            addHostRow(grouped, group.isEmpty() ? "PC hosts" : group,
+            addHostRow(grouped, group.isEmpty() ? Tr.n("PC hosts") : group,
                     item.optString("label", profile.host), profile, query, -1, true, distro, item.optString("id"));
         }
         if (grouped.isEmpty()) {
-            hostList.addView(label(query.isEmpty() ? "No hosts yet. Add a host or download your PC vault in Settings."
-                    : "No matching hosts.", 14));
+            hostList.addView(label(query.isEmpty() ? Tr.t("No hosts yet. Add a host or download your PC vault in Settings.")
+                    : Tr.t("No matching hosts."), 14));
         }
         java.util.Set<String> collapsed = new java.util.HashSet<>(
                 getPreferences(MODE_PRIVATE).getStringSet("collapsed_host_groups", java.util.Collections.emptySet()));
@@ -968,9 +983,12 @@ public final class MainActivity extends Activity {
             heading.setPadding(dp(2), dp(4), dp(6), dp(3));
             heading.setMinimumHeight(dp(48));
             heading.setFocusable(true);
-            heading.setContentDescription(group.getKey() + (expanded ? ", expanded" : ", collapsed")
-                    + ", " + group.getValue().size() + " hosts");
-            heading.addView(label((expanded ? "▾  " : "▸  ") + group.getKey(), 13),
+            String groupName = "Hosts".equals(group.getKey()) || "PC hosts".equals(group.getKey())
+                    ? Tr.t(group.getKey()) : group.getKey();
+            heading.setContentDescription(expanded
+                    ? Tr.f("%1$s, expanded, %2$d hosts", groupName, group.getValue().size())
+                    : Tr.f("%1$s, collapsed, %2$d hosts", groupName, group.getValue().size()));
+            heading.addView(label((expanded ? "▾  " : "▸  ") + groupName, 13),
                     new LinearLayout.LayoutParams(0, -2, 1));
             heading.addView(label(Integer.toString(group.getValue().size()), 12));
             heading.setOnClickListener(v -> {
@@ -1098,7 +1116,7 @@ public final class MainActivity extends Activity {
         keychain.restoreSelection(savedKey);
         refreshSecretHint();
         removeHost.setVisibility(index >= 0 ? View.VISIBLE : View.GONE);
-        editorTitle.setText(title.isEmpty() ? "New Host" : title);
+        editorTitle.setText(title.isEmpty() ? Tr.t("New Host") : title);
         hideKeyboard();
         renderWorkspace();
         root.requestFocus();
@@ -1133,17 +1151,17 @@ public final class MainActivity extends Activity {
             ids.add("pc:" + item.optString("id"));
         }
         if (choices.isEmpty()) {
-            new VaultDialog.Builder(this).setMessage("No hosts available.").setPositiveButton("OK", null).show();
+            new VaultDialog.Builder(this).setMessage(Tr.t("No hosts available.")).setPositiveButton(Tr.t("OK"), null).show();
             return;
         }
         boolean[] selected = new boolean[choices.size()];
         LinearLayout panel = column();
-        TextView count = label("0 selected", 13);
+        TextView count = label(Tr.f("%d selected", 0), 13);
         LinearLayout selectionHeader = row();
         selectionHeader.setGravity(Gravity.CENTER_VERTICAL);
         selectionHeader.addView(count, new LinearLayout.LayoutParams(0, -2, 1));
         List<android.widget.CheckBox> checkboxes = new ArrayList<>();
-        Button selectAll = button("Select all", () -> {
+        Button selectAll = button(Tr.t("Select all"), () -> {
             boolean allSelected = true;
             for (boolean choice : selected) {
                 if (!choice) {
@@ -1174,16 +1192,16 @@ public final class MainActivity extends Activity {
                 selected[itemIndex] = checked;
                 int total = 0;
                 for (boolean choice : selected) if (choice) total++;
-                count.setText(total + " selected");
-                selectAll.setText(total == selected.length ? "Clear all" : "Select all");
+                count.setText(Tr.f("%d selected", total));
+                selectAll.setText(total == selected.length ? Tr.t("Clear all") : Tr.t("Select all"));
             });
         }
         VaultDialog selectionDialog = new VaultDialog.Builder(this)
-                .setTitle("Select hosts")
+                .setTitle(Tr.t("Select hosts"))
                 .setView(panel)
-                .setPositiveButton("Open terminals", null)
-                .setNegativeButton("Cancel", null)
-                .setNeutralButton("Delete", (dialog, which) -> {
+                .setPositiveButton(Tr.t("Open terminals"), null)
+                .setNegativeButton(Tr.t("Cancel"), null)
+                .setNeutralButton(Tr.t("Delete"), (dialog, which) -> {
                     JSONArray saved = profiles();
                     java.util.Set<String> removed = hiddenImportedHosts();
                     int opened = selectedLocalIndex;
@@ -1219,8 +1237,8 @@ public final class MainActivity extends Activity {
             for (boolean choice : selected) if (choice) total++;
             if (total == 0) return;
             if (total > MAX_SESSIONS - sessions.size()) {
-                new VaultDialog.Builder(this).setMessage("You can have up to " + MAX_SESSIONS
-                        + " terminal sessions open.").setPositiveButton("OK", null).show();
+                new VaultDialog.Builder(this).setMessage(Tr.f("You can have up to %d terminal sessions open.",
+                        MAX_SESSIONS)).setPositiveButton(Tr.t("OK"), null).show();
                 return;
             }
             selectionDialog.dismiss();
@@ -1237,7 +1255,7 @@ public final class MainActivity extends Activity {
         String rememberedKey = getPreferences(MODE_PRIVATE).getString(keyPreference(profile), null);
         SshTerminalSession.KeySource key = keychain.savedKey(rememberedKey);
         if (rememberedKey != null && key == null) {
-            status.setText("Saved SSH key unavailable for " + names.get(current));
+            status.setText(Tr.f("Saved SSH key unavailable for %s", names.get(current)));
             return;
         }
         String stored = hostSecrets.find(keyPreference(profile), rememberedKey);
@@ -1259,9 +1277,9 @@ public final class MainActivity extends Activity {
         password.setSaveEnabled(false);
         VaultStyle.styleField(password);
         return new VaultDialog.Builder(this).setTitle(title)
-                .setMessage(keyAuth ? "Enter the passphrase for the SSH key." : "Enter the SSH password.")
-                .setView(password).setNegativeButton("Cancel", null)
-                .setPositiveButton("Connect", (dialog, which) -> {
+                .setMessage(keyAuth ? Tr.t("Enter the passphrase for the SSH key.") : Tr.t("Enter the SSH password."))
+                .setView(password).setNegativeButton(Tr.t("Cancel"), null)
+                .setPositiveButton(Tr.t("Connect"), (dialog, which) -> {
                     String secret = password.getText().toString();
                     password.setText("");
                     open.accept(secret);
@@ -1364,7 +1382,7 @@ public final class MainActivity extends Activity {
         editing = false;
         selectedLocalIndex = -1;
         passwordField.setText("");
-        status.setText("Host removed");
+        status.setText(Tr.t("Host removed"));
         renderWorkspace();
     }
 
@@ -1375,30 +1393,30 @@ public final class MainActivity extends Activity {
 
     private void renderSnippets() {
         LinearLayout content = scrollContent(pageBody);
-        content.addView(heading("Snippets"));
+        content.addView(heading(Tr.t("Snippets")));
         JSONArray snippets = desktopData.optJSONArray("snippets");
         if (snippets == null || snippets.length() == 0) {
-            content.addView(label("Download from PC in Settings to see your saved snippets.", 14));
+            content.addView(label(Tr.t("Download from PC in Settings to see your saved snippets."), 14));
             return;
         }
         for (int i = 0; i < snippets.length(); i++) {
             JSONObject snippet = snippets.optJSONObject(i);
             if (snippet == null) continue;
-            String title = snippet.optString("label", "Snippet");
+            String title = snippet.optString("label", Tr.t("Snippet"));
             String command = snippet.optString("command");
             content.addView(vaultRow(title, command, R.drawable.vault_snippet, 0xff596491,
                     () -> new VaultDialog.Builder(this).setTitle(title).setMessage(command)
-                            .setNegativeButton("Cancel", null)
-                            .setNeutralButton("Copy", (dialog, which) -> copySnippet(command))
-                            .setPositiveButton("Insert into terminal", (dialog, which) -> insertSnippet(command)).show()));
+                            .setNegativeButton(Tr.t("Cancel"), null)
+                            .setNeutralButton(Tr.t("Copy"), (dialog, which) -> copySnippet(command))
+                            .setPositiveButton(Tr.t("Insert into terminal"), (dialog, which) -> insertSnippet(command)).show()));
         }
     }
 
     private void insertSnippet(String command) {
         Connection target = lastSession;
         if (target == null || !sessions.containsKey(target.id) || !target.ownsWeb() || !target.ready || target.ended) {
-            new VaultDialog.Builder(this).setMessage("Open a connected terminal before inserting a snippet.")
-                    .setPositiveButton("OK", null).show();
+            new VaultDialog.Builder(this).setMessage(Tr.t("Open a connected terminal before inserting a snippet."))
+                    .setPositiveButton(Tr.t("OK"), null).show();
             return;
         }
         showSession(target);
@@ -1408,9 +1426,9 @@ public final class MainActivity extends Activity {
     private void showTerminalSnippets() {
         JSONArray snippets = desktopData.optJSONArray("snippets");
         if (snippets == null || snippets.length() == 0) {
-            new VaultDialog.Builder(this).setTitle("Snippets")
-                    .setMessage("No snippets downloaded. In Settings, download the vault from your PC.")
-                    .setPositiveButton("OK", null).show();
+            new VaultDialog.Builder(this).setTitle(Tr.t("Snippets"))
+                    .setMessage(Tr.t("No snippets downloaded. In Settings, download the vault from your PC."))
+                    .setPositiveButton(Tr.t("OK"), null).show();
             return;
         }
         List<JSONObject> items = new ArrayList<>();
@@ -1419,24 +1437,24 @@ public final class MainActivity extends Activity {
             if (snippet != null) items.add(snippet);
         }
         String[] names = new String[items.size()];
-        for (int i = 0; i < items.size(); i++) names[i] = items.get(i).optString("label", "Snippet");
-        new VaultDialog.Builder(this).setTitle("Snippets")
+        for (int i = 0; i < items.size(); i++) names[i] = items.get(i).optString("label", Tr.t("Snippet"));
+        new VaultDialog.Builder(this).setTitle(Tr.t("Snippets"))
                 .setItems(names, (dialog, index) -> {
                     JSONObject item = items.get(index);
                     String command = item.optString("command");
-                    new VaultDialog.Builder(this).setTitle(item.optString("label", "Snippet"))
+                    new VaultDialog.Builder(this).setTitle(item.optString("label", Tr.t("Snippet")))
                             .setMessage(command)
-                            .setNegativeButton("Cancel", null)
-                            .setNeutralButton("Copy", (ignored, which) -> copySnippet(command))
-                            .setPositiveButton("Insert into terminal", (ignored, which) -> insertSnippet(command))
+                            .setNegativeButton(Tr.t("Cancel"), null)
+                            .setNeutralButton(Tr.t("Copy"), (ignored, which) -> copySnippet(command))
+                            .setPositiveButton(Tr.t("Insert into terminal"), (ignored, which) -> insertSnippet(command))
                             .show();
-                }).setNegativeButton("Close", null).show();
+                }).setNegativeButton(Tr.t("Close"), null).show();
 
     }
 
     private void copySnippet(String command) {
         ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        ClipData clip = ClipData.newPlainText("Netcatty snippet", command);
+        ClipData clip = ClipData.newPlainText(Tr.t("Netcatty snippet"), command);
         android.os.PersistableBundle extras = new android.os.PersistableBundle();
         extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
         clip.getDescription().setExtras(extras);
@@ -1461,7 +1479,7 @@ public final class MainActivity extends Activity {
 
     private boolean rememberCredentialsFor(Profile profile) {
         if (keychain.isSavedKeyUnavailable()) {
-            status.setText("Saved SSH key is unavailable. Select a key before connecting.");
+            status.setText(Tr.t("Saved SSH key is unavailable. Select a key before connecting."));
             return false;
         }
         if (!rememberCredentials.isChecked()) {
@@ -1474,7 +1492,7 @@ public final class MainActivity extends Activity {
         if (secret.isEmpty() && hostSecrets.find(name, id) == null) {
             hostSecrets.remove(name);
             if (id == null) {
-                status.setText("Enter the SSH password to remember.");
+                status.setText(Tr.t("Enter the SSH password to remember."));
                 refreshSecretHint();
                 return false;
             }
@@ -1488,7 +1506,7 @@ public final class MainActivity extends Activity {
                 hostSecrets.save(name, id, secret);
             } catch (Exception failure) {
                 hostSecrets.remove(name);
-                android.widget.Toast.makeText(this, "Could not save credentials on this device.",
+                android.widget.Toast.makeText(this, Tr.t("Could not save credentials on this device."),
                         android.widget.Toast.LENGTH_LONG).show();
             }
         }
@@ -1498,7 +1516,7 @@ public final class MainActivity extends Activity {
 
     private void startConnection() {
         if (sessions.size() >= MAX_SESSIONS) {
-            status.setText("Close a workspace before opening another terminal.");
+            status.setText(Tr.t("Close a workspace before opening another terminal."));
             return;
         }
         Profile profile = readProfile();
@@ -1519,7 +1537,7 @@ public final class MainActivity extends Activity {
 
     private void showTerminal(Connection item, int index) {
         LinearLayout content = column();
-        content.setBackground(VaultStyle.background(this, TERMINAL_BACKGROUND, VaultStyle.border(this), 0));
+        content.setBackground(VaultStyle.background(this, item.paletteBackground, VaultStyle.border(this), 0));
         item.view = content;
         View title = terminalPaneTitle(item);
         content.addView(title);
@@ -1564,7 +1582,7 @@ public final class MainActivity extends Activity {
 
             @Override public boolean onRenderProcessGone(WebView view,
                     android.webkit.RenderProcessGoneDetail detail) {
-                item.finishRenderer("Terminal renderer closed");
+                item.finishRenderer(Tr.n("Terminal renderer closed"));
                 return true;
             }
         });
@@ -1573,7 +1591,7 @@ public final class MainActivity extends Activity {
 
         web.loadUrl(TERMINAL_URL);
         ui.postDelayed(() -> {
-            if (item.ownsWeb() && !item.ready) item.finishRenderer("Unable to start the terminal renderer");
+            if (item.ownsWeb() && !item.ready) item.finishRenderer(Tr.n("Unable to start the terminal renderer"));
         }, 12_000);
     }
 
@@ -1605,8 +1623,8 @@ public final class MainActivity extends Activity {
         card.addView(detail, new LinearLayout.LayoutParams(-1, -2));
 
         VaultDialog.Buttons actions = new VaultDialog.Buttons(this);
-        actions.add(VaultStyle.button(this, "Close", () -> closeSession(item), false));
-        actions.add(VaultStyle.button(this, "Start over", () -> restartSession(item), true));
+        actions.add(VaultStyle.button(this, Tr.t("Close"), () -> closeSession(item), false));
+        actions.add(VaultStyle.button(this, Tr.t("Start over"), () -> restartSession(item), true));
         card.addView(actions, new LinearLayout.LayoutParams(-1, -2));
 
         FrameLayout holder = new FrameLayout(this);
@@ -1644,7 +1662,7 @@ public final class MainActivity extends Activity {
         close.setScaleType(ImageView.ScaleType.CENTER);
         close.setBackgroundColor(0);
         close.setPadding(0, 0, 0, 0);
-        close.setContentDescription("Close " + item.title());
+        close.setContentDescription(Tr.f("Close %s", item.title()));
         close.setOnClickListener(view -> closeSession(item));
         strip.addView(close, new LinearLayout.LayoutParams(dp(40), dp(32)));
         item.titleName = name;
@@ -1755,7 +1773,7 @@ public final class MainActivity extends Activity {
         activeSessionEpoch++;
         activeSession = null;
         aiPanel.setTerminalTitle(null);
-        serverStatsView.setText("");
+        statsBar.clear();
         status.setText("");
         updateSessionViews();
     }
@@ -1776,8 +1794,8 @@ public final class MainActivity extends Activity {
         activeSession = item;
         aiPanel.setTerminalTitle(item.title());
         lastSession = item;
-        status.setText(item.message);
-        serverStatsView.setText(item.serverStats);
+        status.setText(item.shown);
+        statsBar.show(item.stats, item.statsNote);
         updateSessionViews();
         if (!item.ready) return;
         if (resetKeyboard) focusTerminal(item);
@@ -1802,9 +1820,9 @@ public final class MainActivity extends Activity {
         }
         String[] names = new String[candidates.size()];
         for (int i = 0; i < names.length; i++) names[i] = candidates.get(i).title();
-        new VaultDialog.Builder(this).setTitle("Split with terminal")
+        new VaultDialog.Builder(this).setTitle(Tr.t("Split with terminal"))
                 .setItems(names, (dialog, index) -> openSplit(candidates.get(index)))
-                .setNegativeButton("Cancel", null).show();
+                .setNegativeButton(Tr.t("Cancel"), null).show();
     }
 
     private void openSplit(Connection item) {
@@ -1817,8 +1835,8 @@ public final class MainActivity extends Activity {
     private void insertAgentCommand(String command) {
         Connection item = activeSession != null ? activeSession : lastSession;
         if (item == null || !item.ownsWeb() || !item.ready || item.ended || !item.shellConnected) {
-            new VaultDialog.Builder(this).setMessage("Open an SSH terminal before starting an agent.")
-                    .setPositiveButton("OK", null).show();
+            new VaultDialog.Builder(this).setMessage(Tr.t("Open an SSH terminal before starting an agent."))
+                    .setPositiveButton(Tr.t("OK"), null).show();
             return;
         }
         showSession(item);
@@ -1864,6 +1882,7 @@ public final class MainActivity extends Activity {
             items.add(new TerminalDock.Session(item.id, item.title()));
         }
         dock.setSessions(items, active.id);
+        for (Connection item : sessions.values()) dock.setBusy(item.id, item.busy);
     }
 
     private void applyTerminalSplitSizes() {
@@ -1917,7 +1936,7 @@ public final class MainActivity extends Activity {
     private void refreshWorkspacePanel() {
         List<WorkspacePanel.SessionItem> items = new ArrayList<>();
         for (Connection item : sessions.values()) {
-            items.add(new WorkspacePanel.SessionItem(item.id, item.title(), item.message,
+            items.add(new WorkspacePanel.SessionItem(item.id, item.title(), item.shown,
                     item == activeSession));
         }
         workspacePanel.render(items);
@@ -1956,13 +1975,15 @@ public final class MainActivity extends Activity {
             split = false;
             splitPartner = null;
             aiPanel.setTerminalTitle(activeSession == null ? null : activeSession.title());
-            status.setText(activeSession == null ? "" : activeSession.message);
-            serverStatsView.setText(activeSession == null ? "" : activeSession.serverStats);
+            status.setText(activeSession == null ? "" : activeSession.shown);
+            if (activeSession == null) statsBar.clear();
+            else statsBar.show(activeSession.stats, activeSession.statsNote);
             hideKeyboard();
         }
         if (activeSession == null && aiOpen) { aiOpen = false; detach(aiPanel.getView()); renderWorkspace(); }
         updateSessionViews();
         updateSshService();
+        if (sessions.isEmpty() && !destroyed) ui.post(this::followSystemTheme);
     }
 
     private void startSshService() {
@@ -2060,6 +2081,27 @@ public final class MainActivity extends Activity {
             ui.post(() -> owner.completeAiContext(requestId, value));
         }
 
+        @JavascriptInterface public String themeOverride() {
+            return Appearance.terminalTheme(MainActivity.this);
+        }
+
+        @JavascriptInterface public String strings() {
+            JSONObject strings = new JSONObject();
+            try {
+                strings.put("language", Lang.current(MainActivity.this))
+                        .put("Terminal", Tr.t("Terminal"))
+                        .put("Snippet suggestions", Tr.t("Snippet suggestions"))
+                        .put("Snippet", Tr.t("Snippet"))
+                        .put("Copy", Tr.t("Copy"))
+                        .put("Paste", Tr.t("Paste"))
+                        .put("Selection start", Tr.t("Selection start"))
+                        .put("Selection end", Tr.t("Selection end"));
+            } catch (JSONException impossible) {
+                return "{}";
+            }
+            return strings.toString();
+        }
+
         @JavascriptInterface public String preferences() {
             JSONObject settings = desktopData.optJSONObject("terminal");
             return settings == null ? "{}" : settings.toString();
@@ -2074,7 +2116,7 @@ public final class MainActivity extends Activity {
             ui.post(() -> {
                 if (!owner.ownsWeb() || !owner.web.isShown() || text.isEmpty()) return;
                 getSystemService(ClipboardManager.class).setPrimaryClip(
-                        ClipData.newPlainText("Terminal", text));
+                        ClipData.newPlainText(Tr.t("Terminal"), text));
             });
         }
 
@@ -2097,6 +2139,8 @@ public final class MainActivity extends Activity {
                 owner.paletteBackground = parseColor(background, TerminalDock.BACKGROUND);
                 owner.paletteForeground = parseColor(foreground, TerminalDock.FOREGROUND);
                 owner.paletteAccent = parseColor(cursor, TerminalDock.ACCENT);
+                if (owner.view != null) owner.view.setBackgroundColor(owner.paletteBackground);
+                owner.web.setBackgroundColor(owner.paletteBackground);
                 renderDock();
             });
         }
@@ -2109,7 +2153,7 @@ public final class MainActivity extends Activity {
                 String password = owner.password;
                 owner.password = null;
                 Profile profile = owner.profile;
-                owner.updateStatus("Connecting to " + profile.title());
+                owner.updateStatus("Connecting", Tr.f("Connecting to %s", profile.title()));
                 owner.session.connect(profile.host, profile.port, profile.user, password,
                         owner.columns, owner.rows, owner.key);
             });
@@ -2137,7 +2181,7 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void webViewTooOld() {
-            ui.post(() -> owner.finishRenderer("Update Android System WebView to use the SSH terminal"));
+            ui.post(() -> owner.finishRenderer(Tr.n("Update Android System WebView to use the SSH terminal")));
         }
     }
 
@@ -2154,7 +2198,10 @@ public final class MainActivity extends Activity {
         final SshTerminalSession.KeySource key;
         String password;
         String message = "Preparing terminal";
-        String serverStats = "";
+        String shown = Tr.t("Preparing terminal");
+        ServerStats stats;
+        String statsNote = "";
+        boolean busy = true;
         LinearLayout view;
         FrameLayout stage;
         View endCard;
@@ -2222,9 +2269,10 @@ public final class MainActivity extends Activity {
             if (callback != null) callback.accept(value == null || value.length() > 12000 ? null : value);
         }
 
-        void updateStatus(String next) {
+        void updateStatus(String next, String display) {
             message = next;
-            if (activeSession == this) status.setText(next);
+            shown = display;
+            if (activeSession == this) status.setText(display);
             refreshWorkspacePanel();
         }
 
@@ -2273,8 +2321,10 @@ public final class MainActivity extends Activity {
             dismissTrust();
             session.close();
             destroyWeb();
-            updateStatus(message);
-            showEndCard("Session stopped", message);
+            busy = false;
+            dock.setBusy(id, false);
+            updateStatus(message, Tr.t(message));
+            showEndCard(Tr.t("Session stopped"), Tr.t(message));
         }
 
         @Override public void onOutput(byte[] data) {
@@ -2282,7 +2332,7 @@ public final class MainActivity extends Activity {
                 if (outputOverflow) return;
                 if (data.length > OUTPUT_LIMIT - output.size()) {
                     outputOverflow = true;
-                    ui.post(() -> finishRenderer("Disconnected because terminal output exceeded the buffer"));
+                    ui.post(() -> finishRenderer(Tr.n("Disconnected because terminal output exceeded the buffer")));
                     return;
                 }
                 output.write(data, 0, data.length);
@@ -2313,12 +2363,15 @@ public final class MainActivity extends Activity {
                 if ("Connected".equals(message)) {
                     shellConnected = true;
                     if (activeSession == this && !aiOpen && ready) focusTerminal(this);
-                    serverStats = "Loading server stats…";
-                    if (activeSession == this) serverStatsView.setText(serverStats);
+                    statsNote = Tr.t("Loading server stats…");
+                    if (activeSession == this) statsBar.show(stats, statsNote);
                     updateSshService();
                 }
-                updateStatus(shellConnected && "Connected".equals(message)
-                        ? "Connected to " + profile.title() : message);
+                String display = shellConnected && "Connected".equals(message)
+                        ? Tr.f("Connected to %s", profile.title())
+                        : message.startsWith("SSH error: ") ? Tr.f("SSH error: %s", message.substring(11))
+                        : Tr.t(message);
+                updateStatus(message, display);
             });
         }
 
@@ -2334,11 +2387,20 @@ public final class MainActivity extends Activity {
             });
         }
 
-        @Override public void onStats(String value) {
+        @Override public void onStats(ServerStats value) {
             ui.post(() -> {
                 if (!sessions.containsKey(id) || ended) return;
-                serverStats = value;
-                if (activeSession == this) serverStatsView.setText(serverStats);
+                stats = value;
+                statsNote = value == null ? Tr.t("Server stats unavailable") : "";
+                if (activeSession == this) statsBar.show(stats, statsNote);
+            });
+        }
+
+        @Override public void onBusy(boolean value) {
+            ui.post(() -> {
+                if (!sessions.containsKey(id)) return;
+                busy = value && !ended;
+                dock.setBusy(id, busy);
             });
         }
 
@@ -2351,10 +2413,10 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 trustDialog = new VaultDialog.Builder(MainActivity.this)
-                        .setTitle("Verify SSH host key")
+                        .setTitle(Tr.t("Verify SSH host key"))
                         .setMessage(profile.title() + "\n\n" + message)
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Trust and connect", (dialog, which) -> trusted.set(true))
+                        .setNegativeButton(Tr.t("Cancel"), null)
+                        .setPositiveButton(Tr.t("Trust and connect"), (dialog, which) -> trusted.set(true))
                         .create();
                 trustDialog.setOnDismissListener(dialog -> {
                     trustDialog = null;
@@ -2376,20 +2438,21 @@ public final class MainActivity extends Activity {
                 if (!sessions.containsKey(id) || ended) return;
                 password = null;
                 ended = true;
-                serverStats = "";
-                if (activeSession == this) serverStatsView.setText("");
+                stats = null;
+                statsNote = "";
+                if (activeSession == this) statsBar.clear();
                 updateSshService();
                 dismissTrust();
-                String title = "Could not connect";
-                String reason = Connection.this.message;
+                String title = Tr.t("Could not connect");
+                String reason = Connection.this.shown;
                 if (session.endedByRemoteShell()) {
-                    title = "Session ended";
-                    reason = "The remote shell was closed.";
+                    title = Tr.t("Session ended");
+                    reason = Tr.t("The remote shell was closed.");
                 } else if (shellConnected) {
-                    title = "Connection lost";
-                    reason = "The server stopped responding or closed the connection.";
+                    title = Tr.t("Connection lost");
+                    reason = Tr.t("The server stopped responding or closed the connection.");
                 }
-                if (shellConnected) updateStatus("SSH session ended");
+                if (shellConnected) updateStatus("SSH session ended", Tr.t("SSH session ended"));
                 else refreshWorkspacePanel();
                 showEndCard(title, reason);
                 if (key != null && !secretGiven && !secretPrompted && keyLocked()

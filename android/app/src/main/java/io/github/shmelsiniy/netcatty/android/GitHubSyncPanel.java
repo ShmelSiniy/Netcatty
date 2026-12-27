@@ -72,16 +72,16 @@ final class GitHubSyncPanel implements AutoCloseable {
         tokenStore = SyncedDataStore.forGitHub(activity);
         token = tokenStore.load().optString("token", "");
         if (token.isEmpty()) token = null;
-        status.setText(token == null ? "Download the encrypted vault synced by Netcatty on your PC." : "GitHub connected on this device.");
+        status.setText(token == null ? Tr.t("Download the encrypted vault synced by Netcatty on your PC.") : Tr.t("GitHub connected on this device."));
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         view.addView(status);
-        connect = addButton("Connect GitHub", this::connect, true);
-        useToken = addButton("Use GitHub access token", this::configureToken, false);
-        download = addButton("Download from GitHub", this::requestPassphrase, false);
-        disconnect = addButton("Disconnect GitHub", () -> {
+        connect = addButton(Tr.t("Connect GitHub"), this::connect, true);
+        useToken = addButton(Tr.t("Use GitHub access token"), this::configureToken, false);
+        download = addButton(Tr.t("Download from GitHub"), this::requestPassphrase, false);
+        disconnect = addButton(Tr.t("Disconnect GitHub"), () -> {
             if (!storeToken(null)) return;
             token = null;
-            status.setText("Disconnected from GitHub.");
+            status.setText(Tr.t("Disconnected from GitHub."));
             updateButtons();
         }, false);
         VaultStyle.makeDestructive(disconnect);
@@ -95,7 +95,7 @@ final class GitHubSyncPanel implements AutoCloseable {
             tokenStore.save(data);
             return true;
         } catch (Exception failure) {
-            status.setText("Could not save GitHub authorization on this device.");
+            status.setText(Tr.t("Could not save GitHub authorization on this device."));
             return false;
         }
     }
@@ -108,7 +108,7 @@ final class GitHubSyncPanel implements AutoCloseable {
 
     void restoreToken(String value) {
         token = value;
-        if (token != null) status.setText("GitHub connected on this device.");
+        if (token != null) status.setText(Tr.t("GitHub connected on this device."));
         updateButtons();
     }
 
@@ -124,10 +124,10 @@ final class GitHubSyncPanel implements AutoCloseable {
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             if (activity.shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS)) {
                 new VaultDialog.Builder(activity)
-                        .setMessage("Allow notifications to return to Netcatty after GitHub sign-in. You can also return manually.")
-                        .setPositiveButton("Continue", (dialog, which) -> activity.requestPermissions(
+                        .setMessage(Tr.t("Allow notifications to return to Netcatty after GitHub sign-in. You can also return manually."))
+                        .setPositiveButton(Tr.t("Continue"), (dialog, which) -> activity.requestPermissions(
                                 new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_REQUEST))
-                        .setNegativeButton("Not now", (dialog, which) -> beginAuthorization(BuildConfig.GITHUB_OAUTH_CLIENT_ID))
+                        .setNegativeButton(Tr.t("Not now"), (dialog, which) -> beginAuthorization(BuildConfig.GITHUB_OAUTH_CLIENT_ID))
                         .show();
             } else {
                 activity.requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_REQUEST);
@@ -145,18 +145,18 @@ final class GitHubSyncPanel implements AutoCloseable {
 
     private void configureToken() {
         if (closed || blocked || isBusy() || dialog != null) return;
-        prompt("GitHub access token",
-                "Enter a classic personal access token with the gist scope for the account used on your PC.",
-                "Use token", input -> {
+        prompt(Tr.t("GitHub access token"),
+                Tr.t("Enter a classic personal access token with the gist scope for the account used on your PC."),
+                Tr.t("Use token"), input -> {
                     String candidate = new String(input).trim();
                     Arrays.fill(input, '\0');
                     if (!candidate.matches("[A-Za-z0-9_]{20,255}")) {
-                        status.setText("Enter a valid GitHub access token.");
+                        status.setText(Tr.t("Enter a valid GitHub access token."));
                         return;
                     }
                     if (!storeToken(candidate)) return;
                     token = candidate;
-                    status.setText("Access token saved on this device. Download to verify access.");
+                    status.setText(Tr.t("Access token saved on this device. Download to verify access."));
                     updateButtons();
                 });
     }
@@ -164,7 +164,7 @@ final class GitHubSyncPanel implements AutoCloseable {
     private void beginAuthorization(String clientId) {
         if (blocked || closed || isBusy()) return;
         int attempt = ++authorizationAttempt;
-        status.setText("Requesting a GitHub activation code…");
+        status.setText(Tr.t("Requesting a GitHub activation code…"));
         FutureTask<Void> task = new FutureTask<>(() -> {
             boolean waitingForApproval = false;
             try {
@@ -176,9 +176,9 @@ final class GitHubSyncPanel implements AutoCloseable {
                 String accessToken = GitHubVaultClient.awaitToken(clientId, grant);
                 main.post(() -> {
                     if (!closed && attempt == authorizationAttempt) {
-                        if (!storeToken(accessToken)) { finish("Could not save GitHub authorization on this device."); return; }
+                        if (!storeToken(accessToken)) { finish(Tr.t("Could not save GitHub authorization on this device.")); return; }
                         token = accessToken;
-                        finish("GitHub connected on this device.");
+                        finish(Tr.t("GitHub connected on this device."));
                         notifyConnected();
                     }
                 });
@@ -188,16 +188,16 @@ final class GitHubSyncPanel implements AutoCloseable {
                 });
             } catch (IOException | JSONException failure) {
                 String reason;
-                if (failure instanceof javax.net.ssl.SSLException) reason = "Secure connection failed";
-                else if (failure instanceof java.net.UnknownHostException) reason = "GitHub DNS lookup failed";
-                else if (failure instanceof java.net.SocketTimeoutException) reason = "Connection to GitHub timed out";
-                else if (failure instanceof java.net.ConnectException) reason = "Could not connect to GitHub";
-                else if (failure instanceof JSONException) reason = "Unexpected response from GitHub";
-                else reason = "Network error (" + failure.getClass().getSimpleName() + ")";
-                String stage = waitingForApproval ? "waiting for approval" : "requesting activation code";
+                if (failure instanceof javax.net.ssl.SSLException) reason = Tr.t("Secure connection failed");
+                else if (failure instanceof java.net.UnknownHostException) reason = Tr.t("GitHub DNS lookup failed");
+                else if (failure instanceof java.net.SocketTimeoutException) reason = Tr.t("Connection to GitHub timed out");
+                else if (failure instanceof java.net.ConnectException) reason = Tr.t("Could not connect to GitHub");
+                else if (failure instanceof JSONException) reason = Tr.t("Unexpected response from GitHub");
+                else reason = Tr.f("Network error (%s)", failure.getClass().getSimpleName());
+                String stage = waitingForApproval ? Tr.t("waiting for approval") : Tr.t("requesting activation code");
                 android.util.Log.w("NetcattyGitHub", "Authorization failed while " + stage
                         + "; error type: " + failure.getClass().getSimpleName());
-                String message = reason + " (" + stage + "). Check the device network and try again.";
+                String message = Tr.f("%1$s (%2$s). Check the device network and try again.", reason, stage);
                 main.post(() -> {
                     if (attempt == authorizationAttempt) finish(message);
                 });
@@ -221,13 +221,13 @@ final class GitHubSyncPanel implements AutoCloseable {
         code.setPadding(space, space, space, space);
         code.setBackground(VaultStyle.background(activity, VaultStyle.control(activity), VaultStyle.border(activity), 10));
         VaultDialog activation = new VaultDialog.Builder(activity)
-                .setTitle("Activate GitHub")
-                .setMessage("Open GitHub, sign in with the account used on your PC, and enter this code. "
-                        + "Return here after approving access.")
+                .setTitle(Tr.t("Activate GitHub"))
+                .setMessage(Tr.t("Open GitHub, sign in with the account used on your PC, and enter this code. "
+                        + "Return here after approving access."))
                 .setView(code)
-                .setPositiveButton("Open GitHub", null)
-                .setNeutralButton("Copy code", null)
-                .setNegativeButton("Cancel", (ignored, which) -> cancelAuthorization())
+                .setPositiveButton(Tr.t("Open GitHub"), null)
+                .setNeutralButton(Tr.t("Copy code"), null)
+                .setNegativeButton(Tr.t("Cancel"), (ignored, which) -> cancelAuthorization())
                 .create();
         dialog = activation;
         activation.setOnCancelListener(ignored -> cancelAuthorization());
@@ -239,14 +239,14 @@ final class GitHubSyncPanel implements AutoCloseable {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 activity.startActivity(browser);
             } catch (ActivityNotFoundException | SecurityException unavailable) {
-                activation.setMessage("Visit " + ACTIVATION + " in a browser and enter " + userCode + ".");
+                activation.setMessage(Tr.f("Visit %1$s in a browser and enter %2$s.", ACTIVATION, userCode));
             }
         });
         activation.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener(v -> {
             ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
-            if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("GitHub activation code", userCode));
+            if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(Tr.t("GitHub activation code"), userCode));
         });
-        status.setText("Waiting for approval on GitHub…");
+        status.setText(Tr.t("Waiting for approval on GitHub…"));
     }
 
     private void notifyConnected() {
@@ -256,15 +256,15 @@ final class GitHubSyncPanel implements AutoCloseable {
                 && activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
         manager.createNotificationChannel(new android.app.NotificationChannel(
-                NOTIFICATION_CHANNEL, "GitHub sign-in", android.app.NotificationManager.IMPORTANCE_DEFAULT));
+                NOTIFICATION_CHANNEL, Tr.t("GitHub sign-in"), android.app.NotificationManager.IMPORTANCE_DEFAULT));
         Intent back = new Intent(activity, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         android.app.PendingIntent pending = android.app.PendingIntent.getActivity(activity, 0, back,
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
         android.app.Notification notification = new android.app.Notification.Builder(activity, NOTIFICATION_CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("GitHub connected")
-                .setContentText("Tap to return to Netcatty and download your vault.")
+                .setContentTitle(Tr.t("GitHub connected"))
+                .setContentText(Tr.t("Tap to return to Netcatty and download your vault."))
                 .setContentIntent(pending)
                 .setAutoCancel(true)
                 .build();
@@ -279,23 +279,23 @@ final class GitHubSyncPanel implements AutoCloseable {
         if (running != null) {
             authorizationAttempt++;
             running.cancel(true);
-            finish("GitHub sign-in cancelled.");
+            finish(Tr.t("GitHub sign-in cancelled."));
         }
     }
 
     private void requestPassphrase() {
         if (closed || blocked || isBusy() || token == null || dialog != null) return;
-        prompt("Sync passphrase", "Enter the PC sync passphrase to download hosts, snippets and terminal settings.",
-                "Download", this::startDownload);
+        prompt(Tr.t("Sync passphrase"), Tr.t("Enter the PC sync passphrase to download hosts, snippets and terminal settings."),
+                Tr.t("Download"), this::startDownload);
     }
 
     private void startDownload(char[] passphrase) {
         if (closed || blocked || isBusy() || token == null || passphrase.length == 0) {
-            if (passphrase.length == 0) status.setText("Enter the PC sync passphrase.");
+            if (passphrase.length == 0) status.setText(Tr.t("Enter the PC sync passphrase."));
             Arrays.fill(passphrase, '\0');
             return;
         }
-        status.setText("Downloading the GitHub vault…");
+        status.setText(Tr.t("Downloading the GitHub vault…"));
         String accessToken = token;
         FutureTask<Void> task = new FutureTask<Void>(() -> {
             try {
@@ -309,9 +309,9 @@ final class GitHubSyncPanel implements AutoCloseable {
                     finish(failure.getMessage());
                 });
             } catch (GeneralSecurityException | JSONException failure) {
-                main.post(() -> finish("Could not unlock the PC vault. Check the sync passphrase and try again."));
+                main.post(() -> finish(Tr.t("Could not unlock the PC vault. Check the sync passphrase and try again.")));
             } catch (IOException failure) {
-                main.post(() -> finish("Could not download or save the GitHub vault. Try again."));
+                main.post(() -> finish(Tr.t("Could not download or save the GitHub vault. Try again.")));
             } finally {
                 Arrays.fill(passphrase, '\0');
             }
@@ -336,7 +336,7 @@ final class GitHubSyncPanel implements AutoCloseable {
         field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         VaultStyle.styleField(field);
         VaultDialog prompt = new VaultDialog.Builder(activity).setTitle(title).setMessage(explanation).setView(field)
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(Tr.t("Cancel"), null)
                 .setPositiveButton(action, (ignored, which) -> {
                     char[] value = new char[field.length()];
                     field.getText().getChars(0, field.length(), value, 0);
@@ -379,7 +379,7 @@ final class GitHubSyncPanel implements AutoCloseable {
     private void updateButtons() {
         boolean enabled = !closed && !blocked && !isBusy();
         connect.setEnabled(enabled);
-        connect.setText(token == null ? "Connect GitHub" : "Reconnect GitHub");
+        connect.setText(token == null ? Tr.t("Connect GitHub") : Tr.t("Reconnect GitHub"));
         useToken.setEnabled(enabled);
         download.setEnabled(enabled && token != null);
         disconnect.setVisibility(token == null ? View.GONE : View.VISIBLE);

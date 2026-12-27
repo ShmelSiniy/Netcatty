@@ -50,7 +50,7 @@ final class GitHubVaultClient {
             long seconds = response.optInt("interval", 5);
             if (deviceCode.isEmpty() || !userCode.matches("[A-Z0-9-]{4,16}") || expiresIn <= 0
                     || !"https://github.com/login/device".equals(response.optString("verification_uri"))) {
-                throw new Failure("GitHub returned an invalid activation response.");
+                throw new Failure(Tr.t("GitHub returned an invalid activation response."));
             }
             expiresAt = SystemClock.elapsedRealtime() + expiresIn * 1000;
             interval = Math.max(1, seconds) * 1000;
@@ -83,7 +83,7 @@ final class GitHubVaultClient {
             String token = response.optString("access_token");
             if (!token.isEmpty() && !"null".equals(token)) {
                 if (!token.matches("[A-Za-z0-9_]+")) {
-                    throw new Failure("GitHub returned an unsupported access token.");
+                    throw new Failure(Tr.t("GitHub returned an unsupported access token."));
                 }
                 return token;
             }
@@ -111,20 +111,20 @@ final class GitHubVaultClient {
                 return downloadGist(token, gist.getString("id"));
             }
             if (gists.length() < 100) {
-                throw new Failure("No Netcatty vault found. Sync GitHub Gist on the PC with this account first.");
+                throw new Failure(Tr.t("No Netcatty vault found. Sync GitHub Gist on the PC with this account first."));
             }
         }
     }
 
     private static String downloadGist(String token, String id) throws IOException, JSONException {
-        if (!id.matches("[0-9a-fA-F]+")) throw new Failure("GitHub returned an invalid Gist ID.");
+        if (!id.matches("[0-9a-fA-F]+")) throw new Failure(Tr.t("GitHub returned an invalid Gist ID."));
         JSONObject gist = new JSONObject(request(new URL(API + "/" + id), token, null, MAX_GIST_RESPONSE));
         if (gist.optBoolean("public", true) || !DESCRIPTION.equals(gist.optString("description"))) {
-            throw new Failure("The Netcatty Gist changed. Try downloading it again.");
+            throw new Failure(Tr.t("The Netcatty Gist changed. Try downloading it again."));
         }
         JSONObject file = gist.getJSONObject("files").getJSONObject(FILENAME);
         int size = file.optInt("size", -1);
-        if (size > DesktopVault.MAX_ENVELOPE_BYTES) throw new Failure("The GitHub vault exceeds the size limit.");
+        if (size > DesktopVault.MAX_ENVELOPE_BYTES) throw new Failure(Tr.t("The GitHub vault exceeds the size limit."));
         String body = file.optString("content", "");
         if (!file.optBoolean("truncated") && !body.isEmpty()
                 && (size < 0 || body.getBytes(StandardCharsets.UTF_8).length >= size)) {
@@ -134,7 +134,7 @@ final class GitHubVaultClient {
         if (!"https".equals(raw.getProtocol()) || !"gist.githubusercontent.com".equals(raw.getHost())
                 || raw.getUserInfo() != null || (raw.getPort() != -1 && raw.getPort() != 443)
                 || !raw.getPath().contains("/" + id + "/raw/")) {
-            throw new Failure("GitHub returned an invalid raw Gist URL.");
+            throw new Failure(Tr.t("GitHub returned an invalid raw Gist URL."));
         }
         // The unlisted raw URL is itself a capability. Keep the token on the API origin.
         return request(raw, null, null, DesktopVault.MAX_ENVELOPE_BYTES);
@@ -170,16 +170,16 @@ final class GitHubVaultClient {
             }
             int status = connection.getResponseCode();
             if (token != null && status == 401) {
-                throw new Failure("GitHub authorization has expired. Connect GitHub again.", true);
+                throw new Failure(Tr.t("GitHub authorization has expired. Connect GitHub again."), true);
             }
             if (status == 429 || (status == 403 && "0".equals(connection.getHeaderField("X-RateLimit-Remaining")))) {
-                throw new Failure("GitHub rate limited the request. Try again later.");
+                throw new Failure(Tr.t("GitHub rate limited the request. Try again later."));
             }
             if (status < 200 || status >= 300) {
                 if (form != null && status == 400 && connection.getErrorStream() != null) {
                     return read(connection.getErrorStream(), limit);
                 }
-                throw new Failure("GitHub request failed (HTTP " + status + ").");
+                throw new Failure(Tr.f("GitHub request failed (HTTP %d).", status));
             }
             return read(connection.getInputStream(), limit);
         } finally {
@@ -193,7 +193,7 @@ final class GitHubVaultClient {
             int count;
             while ((count = input.read(buffer)) != -1) {
                 if (Thread.currentThread().isInterrupted()) throw new IOException("Download cancelled.");
-                if (count > limit - out.size()) throw new Failure("The GitHub response exceeds the size limit.");
+                if (count > limit - out.size()) throw new Failure(Tr.t("The GitHub response exceeds the size limit."));
                 out.write(buffer, 0, count);
             }
             return out.toString("UTF-8");
@@ -207,14 +207,14 @@ final class GitHubVaultClient {
     private static Failure oauthFailure(String error) {
         switch (error) {
             case "expired_token":
-                return new Failure("The GitHub code expired. Connect again for a new code.");
+                return new Failure(Tr.t("The GitHub code expired. Connect again for a new code."));
             case "access_denied":
-                return new Failure("GitHub authorization was declined.");
+                return new Failure(Tr.t("GitHub authorization was declined."));
             case "incorrect_client_credentials":
             case "device_flow_disabled":
-                return new Failure("The GitHub OAuth client must be valid and have Device Flow enabled.");
+                return new Failure(Tr.t("The GitHub OAuth client must be valid and have Device Flow enabled."));
             default:
-                return new Failure("GitHub could not authorize this device. Try connecting again.");
+                return new Failure(Tr.t("GitHub could not authorize this device. Try connecting again."));
         }
     }
 }
