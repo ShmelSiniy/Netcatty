@@ -1,5 +1,26 @@
 # Netcatty for Android
 
+A native Android SSH client that works with hosts, snippets and terminal
+settings from desktop Netcatty. This page describes version **0.9.4**. Get the APK from
+[Releases](https://github.com/ShmelSiniy/Netcatty/releases) and install it over
+an earlier release to keep your data. The app is not on Google Play.
+
+| Hosts | Terminal | Key panel |
+|---|---|---|
+| <img src="docs/screenshots/hosts.png" width="240" alt="Host list with search"> | <img src="docs/screenshots/terminal.png" width="240" alt="SSH terminal with server statistics"> | <img src="docs/screenshots/keys.png" width="240" alt="Full key panel"> |
+
+| AI | Settings | Disconnected |
+|---|---|---|
+| <img src="docs/screenshots/ai.png" width="240" alt="AI panel with the keyboard open"> | <img src="docs/screenshots/appearance.png" width="240" alt="Appearance settings"> | <img src="docs/screenshots/disconnected.png" width="240" alt="Window shown after the connection is lost"> |
+
+The AI panel in landscape:
+
+<img src="docs/screenshots/ai-landscape.png" width="640" alt="AI panel in landscape with the keyboard open">
+
+The screenshots show made-up hosts and a demo server.
+
+## Overview
+
 This build requires Android 8.0 (API 26) or later and an up-to-date Android
 System WebView for the terminal. It bundles the same xterm.js release as the
 desktop project and uses an Android-native SSH transport.
@@ -18,6 +39,11 @@ pre-release.
 On first connection, compare the SHA-256 fingerprint with the one supplied by
 your server administrator before approving it. The app refuses a subsequent
 connection if that endpoint presents a different host key.
+
+The icon next to **+ New Host** selects several hosts to open or remove at once.
+Long-press it to see its name.
+
+## Import from the desktop app
 
 GitHub Gist, WebDAV and S3 can import the encrypted desktop Netcatty vault.
 WebDAV requires HTTPS and Basic authentication. S3 requires HTTPS, path-style
@@ -49,6 +75,14 @@ closes the panel. **Customize** at the top of the panel chooses the keys shown
 in the row. `ctrl` and `alt` stay on until tapped again. Arrows, page up, page
 down and delete repeat while held.
 
+While you type a command, up to three matching single-line snippets appear above
+the dock. Tap one to complete the command; press Enter yourself to run it.
+
+The server icon on a session pill blinks while a command runs and stays steady
+when the shell is ready for the next one, also on sessions in the background.
+The app recognizes the prompt by its appearance, so inside `tmux` or `screen`
+the icon may keep blinking.
+
 With two or more sessions, use the split icon in the panel to choose a second
 terminal. **Split layout** places the terminals side by side or one above the
 other, and the divider resizes them. **AI layout** does the same for the AI
@@ -57,8 +91,19 @@ panel.
 A long press in a terminal selects text. Drag the handles to adjust the
 selection and use **Copy** or **Paste** in the floating menu.
 
-The app shows Linux server statistics, including CPU, RAM, load, disk usage and
-system-wide file descriptors. It detects the Linux distribution after connecting
+Pinch the terminal to change its font size. The app remembers the size for new
+sessions; you can also set it in **Settings → Appearance**.
+
+When a connection ends or fails, a window over the terminal shows the reason.
+**Start over** reconnects in the same place and asks for a password or passphrase
+only if none is saved or the saved one was rejected. **Close** closes the
+session. If the server disappears without closing the connection, this can take
+about 30 seconds.
+
+The bar above the terminal shows Linux server statistics: CPU usage and core
+count, memory, disk, system-wide file descriptors (shortened, for example
+`1.8K/∞`), download and upload speed, and latency. It updates about every five
+seconds. The app detects the Linux distribution after connecting
 and uses the detected icon unless a manual icon was selected on the PC. A
 foreground service helps keep active SSH sessions running in the background;
 connections can still end if the app is destroyed or the network is lost.
@@ -67,10 +112,15 @@ connections can still end if the app is destroyed or the network is lost.
 
 Open **Settings → AI providers**, choose the OpenAI-compatible or Anthropic
 Messages API format, and enter the HTTPS base URL, model ID and API key. Test or
-save the settings, then open the **AI** tab for chat. Settings are encrypted on
+save the settings, then open the **AI** tab for chat. **Reasoning effort** sets
+the level for models that support it; otherwise keep the provider default. Settings are encrypted on
 the device. The provider receives your messages and up to ten previous exchanges.
 
-Use **AI** in an SSH terminal to open or close the chat panel. The active
+Use the AI icon in the terminal dock to open or close the chat panel. It opens
+above the terminal in portrait and beside it in landscape. On a phone it takes
+the terminal's place while you type, and the terminal returns when the keyboard
+closes. Sending a message closes the keyboard. The header holds the permission
+mode, **New chat** and **AI settings**. The active
 terminal's visible output is included automatically in the next request. This
 output is sent to the configured provider and can contain
 sensitive information; previous exchanges can also include earlier terminal output
@@ -101,10 +151,18 @@ Auto needs no manual setup. The first command in each shell asks for one confirm
 
 ## Appearance
 
-Open **Settings → Theme** and choose **Light** or **Dark**. Netcatty remembers
-the selection on this device. Changing the theme reloads the app and asks for
-confirmation if any SSH sessions are open. Terminal colors follow the synced
-desktop terminal settings.
+**Settings → Appearance** contains:
+
+- **Theme:** system, light or dark mode.
+- **Light theme** and **Dark theme:** the theme presets from the desktop app.
+- **Accent color:** from the theme or your own choice.
+- **Terminal theme:** automatic, which follows the synced desktop settings, or a
+  specific theme. It applies to open terminals immediately.
+- **Terminal font size:** 8 to 32, 11 by default. The size synced from the
+  desktop app is not used.
+- **Language:** English (default) or Russian.
+
+Changing the app theme or language closes open terminals; the app asks first.
 
 ## Build a signed debug APK
 
