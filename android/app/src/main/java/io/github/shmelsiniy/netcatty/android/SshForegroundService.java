@@ -7,13 +7,17 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.wifi.WifiManager;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 /** Keeps the app process eligible to run while interactive SSH sessions are open. */
 public final class SshForegroundService extends Service {
     private static final String CHANNEL = "ssh_sessions";
     private static boolean startPending;
     private static boolean stopRequested;
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
 
     static void start(Context context) {
         stopRequested = false;
@@ -54,8 +58,42 @@ public final class SshForegroundService extends Service {
         if (stopRequested) {
             stopRequested = false;
             stopSelf();
+        } else {
+            holdLocks();
         }
         return START_NOT_STICKY;
+    }
+
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        MainActivity.closeAll();
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override public void onDestroy() {
+        releaseLocks();
+        super.onDestroy();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void holdLocks() {
+        if (wakeLock == null) {
+            wakeLock = getSystemService(PowerManager.class)
+                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "netcatty:ssh");
+            wakeLock.setReferenceCounted(false);
+        }
+        if (wifiLock == null) {
+            wifiLock = getApplicationContext().getSystemService(WifiManager.class)
+                    .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "netcatty:ssh");
+            wifiLock.setReferenceCounted(false);
+        }
+        wakeLock.acquire();
+        wifiLock.acquire();
+    }
+
+    private void releaseLocks() {
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }

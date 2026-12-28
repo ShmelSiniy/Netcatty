@@ -63,7 +63,14 @@ public final class MainActivity extends Activity {
     private int densityDpi;
     private float fontScale;
 
+    private static final long RECONNECT_PATIENCE_MS = 20_000;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static MainActivity host;
+    private static Context app;
+
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private OrientationHold orientationHold;
+    private TextView batteryState;
     private LinearLayout root;
     private AppUpdater updater;
     private enum Page { HOSTS, KEYCHAIN, SNIPPETS, WORKSPACES, CATTY, AI_SETTINGS, SETTINGS }
@@ -73,12 +80,13 @@ public final class MainActivity extends Activity {
     private android.view.ViewTreeObserver.OnGlobalLayoutListener keyboardWatcher;
     private boolean keyboardVisible;
     private int keyboardHeight;
-    private final Map<String, Connection> sessions = new LinkedHashMap<>();
+    private static final Map<String, Connection> sessions = new LinkedHashMap<>();
     private static final int MAX_SESSIONS = 4;
-    private volatile Connection activeSession;
-    private Connection lastSession;
-    private boolean split;
-    private Connection splitPartner;
+    private static volatile Connection activeSession;
+    private static Connection lastSession;
+    private static boolean split;
+    private static Connection splitPartner;
+    private boolean restarting;
     private SshKeychain keychain;
     private AiPanel aiPanel;
     private WorkspacePanel workspacePanel;
@@ -100,14 +108,14 @@ public final class MainActivity extends Activity {
     private View aiDivider;
     private boolean aiOpen;
     private float aiWeight = 0.4f;
-    private float terminalsWeight = 0.5f;
+    private static float terminalsWeight = 0.5f;
     private boolean aiSideBySide;
     private boolean aiTyping;
     private boolean aiImeSeen;
     private boolean terminalSizeHeld;
     private int orientation;
     private View navigationView;
-    private boolean terminalsSideBySide;
+    private static boolean terminalsSideBySide;
     private View terminalsDivider;
     private TextView status;
     private StatsBar statsBar;
@@ -215,12 +223,17 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        app = getApplicationContext();
+        if (host != null && host != this) host.detachSessions();
+        host = this;
+        orientationHold = new OrientationHold(this);
+        orientationHold.restore(state);
         orientation = getResources().getConfiguration().orientation;
         densityDpi = getResources().getConfiguration().densityDpi;
         fontScale = getResources().getConfiguration().fontScale;
         boolean landscape = orientation == Configuration.ORIENTATION_LANDSCAPE;
         aiSideBySide = landscape;
-        terminalsSideBySide = landscape;
+        if (sessions.isEmpty()) terminalsSideBySide = landscape;
         if (state != null && state.getBoolean(SHOW_SETTINGS)) page = Page.SETTINGS;
         root = column();
         root.setBackgroundColor(VaultStyle.backgroundColor(this));
@@ -445,6 +458,7 @@ public final class MainActivity extends Activity {
         renderWorkspace();
         updateSessionViews();
         setContentView(root);
+        adoptSessions();
         VaultStyle.applyWindow(getWindow());
         root.setFocusableInTouchMode(true);
         root.requestFocus();
@@ -737,6 +751,8 @@ public final class MainActivity extends Activity {
         }
         Runnable apply = () -> {
             write.run();
+            restarting = true;
+            for (Connection item : new ArrayList<>(sessions.values())) closeSession(item);
             recreate();
         };
         if (sessions.isEmpty()) {
@@ -781,17 +797,121 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         started = true;
+        orientationHold.start();
+        if (host != this) return;
+        for (Connection item : sessions.values()) item.session.setBackground(false);
         for (Connection item : new ArrayList<>(sessions.values())) item.rebuildWeb();
+        resumeSessions();
+    }
+
+    @Override protected void onPause() {
+        orientationHold.pause();
+        super.onPause();
     }
 
     @Override protected void onStop() {
         started = false;
+        orientationHold.stop();
+        if (host == this && !isChangingConfigurations()) {
+            for (Connection item : sessions.values()) item.session.setBackground(true);
+        }
         super.onStop();
     }
 
     @Override protected void onResume() {
         super.onResume();
         if (updater != null) updater.onResume();
+        showBatteryState();
+    }
+
+    @Override public void onMultiWindowModeChanged(boolean multiWindow, Configuration configuration) {
+        super.onMultiWindowModeChanged(multiWindow, configuration);
+        if (multiWindow) orientationHold.release();
+    }
+
+    private void showBatteryState() {
+        if (batteryState == null) return;
+        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+        batteryState.setText(power.isIgnoringBatteryOptimizations(getPackageName())
+                ? Tr.t("Battery optimization exemption: allowed")
+                : Tr.t("Battery optimization exemption: not allowed"));
+    }
+
+    private void openBatterySettings() {
+        Intent[] screens = {
+                new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package", getPackageName(), null)),
+                new Intent(android.provider.Settings.ACTION_SETTINGS)};
+        for (Intent screen : screens) {
+            try {
+                startActivity(screen);
+                return;
+            } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+                batteryState.setText(Tr.t("Unable to open system settings."));
+            }
+        }
+    }
+
+    private void adoptSessions() {
+        if (sessions.isEmpty()) return;
+        for (Connection item : sessions.values()) showTerminal(item, -1);
+        Connection active = activeSession;
+        if (active != null) {
+            aiPanel.onTerminalChanged(active.id);
+            aiPanel.setTerminalTitle(active.title());
+            status.setText(statusText(active));
+            statsBar.show(active.stats, active.statsNote);
+        }
+        updateSessionViews();
+        for (Connection item : new ArrayList<>(sessions.values())) {
+            item.showTrust();
+            if (item.ended && !item.reconnectPending) item.present();
+        }
+    }
+
+    private void detachSessions() {
+        for (Connection item : sessions.values()) item.detach();
+        host = null;
+    }
+
+    static void closeAll() {
+        OrientationHold.forget();
+        MainActivity owner = host;
+        for (Connection item : new ArrayList<>(sessions.values())) {
+            if (owner != null) owner.closeSession(item);
+            else item.release();
+        }
+        if (owner != null) return;
+        sessions.clear();
+        activeSession = null;
+        lastSession = null;
+        splitPartner = null;
+        split = false;
+    }
+
+    private void resumeSessions() {
+        for (Connection item : new ArrayList<>(sessions.values())) {
+            if (!item.reconnectPending) continue;
+            item.reconnectPending = false;
+            Connection next = silentReplacement(item);
+            if (next == null) {
+                item.present();
+                continue;
+            }
+            next.continueFrom(item);
+            replaceSession(item, next);
+        }
+    }
+
+    private Connection silentReplacement(Connection item) {
+        String name = keyPreference(item.profile);
+        String rememberedKey = getPreferences(MODE_PRIVATE).getString(name, null);
+        boolean keyAuth = item.key != null;
+        String secret = null;
+        if (keyAuth && !item.secretGiven) secret = "";
+        else if ((rememberedKey != null) == keyAuth) secret = hostSecrets.find(name, rememberedKey);
+        return secret == null ? null : new Connection(item.profile, item.displayName, secret, item.key);
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
@@ -800,6 +920,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
+        orientationHold.save(state);
         state.putBoolean(SHOW_SETTINGS, page == Page.SETTINGS);
         super.onSaveInstanceState(state);
     }
@@ -815,6 +936,7 @@ public final class MainActivity extends Activity {
         detach(workspacePanel.getView());
         workspace.removeAllViews();
         hostList = null;
+        batteryState = null;
         boolean wide = wideWorkspace();
         wideLayoutOnScreen = wide;
         workspace.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
@@ -863,6 +985,17 @@ public final class MainActivity extends Activity {
             appearance.setPadding(0, dp(8), 0, dp(8));
             content.addView(appearance);
             new AppearancePanel(this, appearanceHost()).render(content);
+            TextView background = label(Tr.t("Background connections"), 15);
+            background.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            background.setPadding(0, dp(12), 0, dp(4));
+            content.addView(background);
+            batteryState = label("", 13);
+            content.addView(batteryState);
+            content.addView(label(Tr.t("If connections drop while the app is minimised, allow it to run without "
+                    + "battery restrictions. Some devices, such as Huawei, also need background activity "
+                    + "allowed in their app launch settings."), 13));
+            content.addView(button(Tr.t("Open battery settings"), this::openBatterySettings));
+            showBatteryState();
             content.addView(button(Tr.t("Check for updates"), () -> updater.check(true)));
             content.addView(button(Tr.t("About"), this::showAbout));
             content.addView(button(Tr.t("AI providers"), () -> {
@@ -2109,18 +2242,18 @@ public final class MainActivity extends Activity {
         if (activeSession == null && aiOpen) { aiOpen = false; detach(aiPanel.getView()); renderWorkspace(); }
         updateSessionViews();
         updateSshService();
-        if (sessions.isEmpty() && !destroyed) ui.post(this::followSystemTheme);
+        if (sessions.isEmpty() && !destroyed && !restarting) ui.post(this::followSystemTheme);
     }
 
     private void startSshService() {
         SshForegroundService.start(this);
     }
 
-    private void updateSshService() {
+    private static void updateSshService() {
         for (Connection item : sessions.values()) {
             if (!item.ended) return;
         }
-        SshForegroundService.stop(this);
+        SshForegroundService.stop(app);
     }
 
     private static String statusText(Connection item) {
@@ -2149,7 +2282,15 @@ public final class MainActivity extends Activity {
             editing = false;
             page = page == Page.AI_SETTINGS ? Page.SETTINGS : Page.HOSTS;
             renderWorkspace();
-        } else super.onBackPressed();
+        } else if (hasLiveSession()) moveTaskToBack(true);
+        else super.onBackPressed();
+    }
+
+    private static boolean hasLiveSession() {
+        for (Connection item : sessions.values()) {
+            if (!item.ended) return true;
+        }
+        return false;
     }
 
     @Override protected void onDestroy() {
@@ -2161,7 +2302,15 @@ public final class MainActivity extends Activity {
         s3Panel.close();
         aiPanel.close();
         keychain.close();
-        for (Connection item : new ArrayList<>(sessions.values())) closeSession(item);
+        if (host == this) {
+            if (isFinishing()) {
+                OrientationHold.forget();
+                for (Connection item : new ArrayList<>(sessions.values())) closeSession(item);
+                host = null;
+            } else {
+                detachSessions();
+            }
+        }
         if (approvalDialog != null) approvalDialog.dismiss();
         ui.removeCallbacksAndMessages(null);
         super.onDestroy();
@@ -2213,8 +2362,12 @@ public final class MainActivity extends Activity {
             this.owner = owner;
         }
 
+        private boolean current() {
+            return host == MainActivity.this && owner.ownsWeb();
+        }
+
         @JavascriptInterface public void aiContext(int requestId, String value) {
-            ui.post(() -> owner.completeAiContext(requestId, value));
+            MAIN.post(() -> { if (current()) owner.completeAiContext(requestId, value); });
         }
 
         @JavascriptInterface public String themeOverride() {
@@ -2251,8 +2404,8 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void fontSize(int size) {
             if (size < Appearance.FONT_MIN || size > Appearance.FONT_MAX) return;
-            ui.post(() -> {
-                if (owner.ownsWeb()) Appearance.setTerminalFontSize(MainActivity.this, size);
+            MAIN.post(() -> {
+                if (current()) Appearance.setTerminalFontSize(MainActivity.this, size);
             });
         }
 
@@ -2262,20 +2415,20 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void copyText(String text) {
-            ui.post(() -> {
-                if (!owner.ownsWeb() || !owner.web.isShown() || text.isEmpty()) return;
+            MAIN.post(() -> {
+                if (!current() || !owner.web.isShown() || text.isEmpty()) return;
                 getSystemService(ClipboardManager.class).setPrimaryClip(
                         ClipData.newPlainText(Tr.t("Terminal"), text));
             });
         }
 
         @JavascriptInterface public void pasteText() {
-            ui.post(() -> pasteInto(owner));
+            MAIN.post(() -> { if (current()) pasteInto(owner); });
         }
 
         @JavascriptInterface public void modifiers(boolean ctrl, boolean alt) {
-            ui.post(() -> {
-                if (!owner.ownsWeb()) return;
+            MAIN.post(() -> {
+                if (!current()) return;
                 owner.ctrl = ctrl;
                 owner.alt = alt;
                 if (activeSession == owner) dock.setModifiers(ctrl, alt);
@@ -2283,8 +2436,8 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void palette(String background, String foreground, String cursor) {
-            ui.post(() -> {
-                if (!owner.ownsWeb()) return;
+            MAIN.post(() -> {
+                if (!current()) return;
                 owner.paletteBackground = parseColor(background, TerminalDock.BACKGROUND);
                 owner.paletteForeground = parseColor(foreground, TerminalDock.FOREGROUND);
                 owner.paletteAccent = parseColor(cursor, TerminalDock.ACCENT);
@@ -2295,8 +2448,8 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void ready() {
-            ui.post(() -> {
-                if (!owner.ownsWeb() || owner.pageLive) return;
+            MAIN.post(() -> {
+                if (!current() || owner.pageLive) return;
                 owner.pageLive = true;
                 owner.replayHistory();
                 if (terminalSizeHeld) owner.web.evaluateJavascript(
@@ -2321,9 +2474,9 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void input(String value) {
             if (!owner.session.noteUserInput()) return;
-            boolean posted = ui.post(() -> {
+            boolean posted = MAIN.post(() -> {
                 try {
-                    if (value != null && owner.ownsWeb() && owner.ready && !owner.ended) {
+                    if (value != null && current() && owner.ready && !owner.ended) {
                         owner.session.write(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     }
                 } finally { owner.session.finishNotedInput(); }
@@ -2336,16 +2489,16 @@ public final class MainActivity extends Activity {
                 input(value);
                 return;
             }
-            ui.post(() -> {
-                if (owner.ownsWeb() && owner.ready && !owner.ended) {
+            MAIN.post(() -> {
+                if (current() && owner.ready && !owner.ended) {
                     owner.session.writeReply(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 }
             });
         }
 
         @JavascriptInterface public void resize(int width, int height) {
-            ui.post(() -> {
-                if (!owner.ownsWeb()) return;
+            MAIN.post(() -> {
+                if (!current()) return;
                 owner.columns = Math.max(2, Math.min(1000, width));
                 owner.rows = Math.max(1, Math.min(500, height));
                 if (owner.ready && !owner.ended) owner.session.resize(owner.columns, owner.rows);
@@ -2353,7 +2506,7 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public void webViewTooOld() {
-            ui.post(() -> owner.finishRenderer(Tr.n("Update Android System WebView to use the SSH terminal")));
+            MAIN.post(() -> { if (current()) owner.finishRenderer(Tr.n("Update Android System WebView to use the SSH terminal")); });
         }
     }
 
@@ -2362,7 +2515,7 @@ public final class MainActivity extends Activity {
         return 0xff000000 | Integer.parseInt(value.substring(1), 16);
     }
 
-    private final class Connection implements SshTerminalSession.Listener {
+    private static final class Connection implements SshTerminalSession.Listener {
         final String id = UUID.randomUUID().toString();
         final Profile profile;
         final String displayName;
@@ -2389,6 +2542,16 @@ public final class MainActivity extends Activity {
         boolean ctrl;
         boolean alt;
         VaultDialog trustDialog;
+        private String trustMessage;
+        private AtomicBoolean trustAnswer;
+        private CountDownLatch trustWaiting;
+        private String endTitle;
+        private String endReason;
+        private String lossReason;
+        private boolean retrySecret;
+        boolean reconnectPending;
+        private boolean silent;
+        private volatile byte[] resumeNotice;
         int columns = 80;
         int rows = 24;
         volatile boolean ready;
@@ -2410,7 +2573,70 @@ public final class MainActivity extends Activity {
             this.password = password;
             this.key = key;
             secretGiven = !password.isEmpty();
-            session = new SshTerminalSession(new File(getFilesDir(), "ssh_host_pins"), this);
+            session = new SshTerminalSession(new File(app.getFilesDir(), "ssh_host_pins"), this);
+        }
+
+        private boolean alive() {
+            return sessions.get(id) == this;
+        }
+
+        void continueFrom(Connection old) {
+            silent = true;
+            lossReason = old.endReason;
+            session.setConnectPatience(RECONNECT_PATIENCE_MS);
+            byte[] earlier;
+            synchronized (old.outputLock) { earlier = old.history.snapshot(); }
+            synchronized (outputLock) {
+                history.add(earlier);
+                history.add("\u001b[?1047l\u001b[!p\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?2004l\r\n"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            resumeNotice = ("\u001b[0;33m\u2014 "
+                    + Tr.t("Connection was lost in the background, reconnected. This is a new shell.")
+                    + " \u2014\u001b[0m\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        }
+
+        void release() {
+            password = null;
+            ended = true;
+            needsWeb = false;
+            reconnectPending = false;
+            session.close();
+            dismissTrust();
+            dismissRestart();
+        }
+
+        void detach() {
+            if (trustDialog != null) {
+                trustDialog.setOnDismissListener(null);
+                trustDialog.dismiss();
+                trustDialog = null;
+            }
+            if (restartDialog != null) {
+                restartDialog.setOnDismissListener(null);
+                restartDialog.dismiss();
+                restartDialog = null;
+            }
+            destroyWeb();
+            view = null;
+            stage = null;
+            endCard = null;
+            titleName = null;
+            titleClose = null;
+            needsWeb = false;
+            ctrl = false;
+            alt = false;
+            rebuilds.clear();
+        }
+
+        void present() {
+            MainActivity screen = host;
+            if (screen == null || endTitle == null) return;
+            showEndCard(endTitle, endReason);
+            if (retrySecret && activeSession == this && !screen.isFinishing()) {
+                retrySecret = false;
+                screen.restartSession(this);
+            }
         }
 
         String title() {
@@ -2423,7 +2649,7 @@ public final class MainActivity extends Activity {
         }
 
         boolean ownsWeb() {
-            return sessions.containsKey(id) && web != null && !destroyed;
+            return host != null && alive() && web != null;
         }
 
         void requestAiContext(java.util.function.Consumer<String> callback) {
@@ -2433,10 +2659,10 @@ public final class MainActivity extends Activity {
             int requestId = ++nextAiContextId;
             Runnable timeout = () -> completeAiContext(requestId, null);
             pendingAiContexts.put(requestId, value -> {
-                ui.removeCallbacks(timeout);
+                MAIN.removeCallbacks(timeout);
                 callback.accept(value);
             });
-            ui.postDelayed(timeout, 5000);
+            MAIN.postDelayed(timeout, 5000);
             try {
                 web.evaluateJavascript("window.netcattyCaptureAiContext(" + requestId + ")", null);
             } catch (RuntimeException unavailable) {
@@ -2452,12 +2678,40 @@ public final class MainActivity extends Activity {
         void updateStatus(String next, String display) {
             message = next;
             shown = display;
-            if (activeSession == this) status.setText(statusText(this));
-            refreshWorkspacePanel();
+            MainActivity screen = host;
+            if (screen == null) return;
+            if (activeSession == this) screen.status.setText(statusText(this));
+            screen.refreshWorkspacePanel();
+        }
+
+        void showTrust() {
+            MainActivity screen = host;
+            if (screen == null || screen.isFinishing() || trustWaiting == null || trustDialog != null) return;
+            AtomicBoolean trusted = trustAnswer;
+            trustDialog = new VaultDialog.Builder(screen)
+                    .setTitle(Tr.t("Verify SSH host key"))
+                    .setMessage(profile.title() + "\n\n" + trustMessage)
+                    .setNegativeButton(Tr.t("Cancel"), null)
+                    .setPositiveButton(Tr.t("Trust and connect"), (dialog, which) -> trusted.set(true))
+                    .create();
+            trustDialog.setOnDismissListener(dialog -> {
+                trustDialog = null;
+                answerTrust();
+            });
+            trustDialog.show();
+        }
+
+        private void answerTrust() {
+            CountDownLatch waiting = trustWaiting;
+            trustWaiting = null;
+            trustAnswer = null;
+            trustMessage = null;
+            if (waiting != null) waiting.countDown();
         }
 
         void dismissTrust() {
             if (trustDialog != null) trustDialog.dismiss();
+            else answerTrust();
         }
 
         void dismissRestart() {
@@ -2473,17 +2727,21 @@ public final class MainActivity extends Activity {
         }
 
         void showEndCard(String title, String reason) {
-            if (endCard != null || stage == null || destroyed || !sessions.containsKey(id)) return;
+            endTitle = title;
+            endReason = reason;
+            MainActivity screen = host;
+            if (screen == null || endCard != null || stage == null || !alive()) return;
             if (activeSession == this) {
-                hideKeyboard();
-                dock.closePanel();
+                screen.hideKeyboard();
+                screen.dock.closePanel();
             }
-            endCard = MainActivity.this.endCard(this, title, reason);
+            endCard = screen.endCard(this, title, reason);
             stage.addView(endCard, new FrameLayout.LayoutParams(-1, -1));
         }
 
         void rendererGone() {
-            if (destroyed || !sessions.containsKey(id)) return;
+            MainActivity screen = host;
+            if (screen == null || !alive()) return;
             long now = android.os.SystemClock.elapsedRealtime();
             while (!rebuilds.isEmpty() && now - rebuilds.peekFirst() > REBUILD_WINDOW_MS) rebuilds.removeFirst();
             if (rebuilds.size() >= REBUILD_LIMIT) {
@@ -2495,14 +2753,15 @@ public final class MainActivity extends Activity {
             needsWeb = true;
             ctrl = false;
             alt = false;
-            if (activeSession == this) dock.setModifiers(false, false);
-            if (started) ui.post(this::rebuildWeb);
+            if (activeSession == this) screen.dock.setModifiers(false, false);
+            if (screen.started) MAIN.post(this::rebuildWeb);
         }
 
         void rebuildWeb() {
-            if (destroyed || !needsWeb || stage == null || !sessions.containsKey(id)) return;
+            MainActivity screen = host;
+            if (screen == null || !needsWeb || stage == null || !alive()) return;
             needsWeb = false;
-            createWeb(this);
+            screen.createWeb(this);
         }
 
         void destroyWeb() {
@@ -2512,13 +2771,16 @@ public final class MainActivity extends Activity {
             pendingAiContexts.clear();
             for (java.util.function.Consumer<String> callback : pending) callback.accept(null);
             web.removeJavascriptInterface("NetcattyTerminal");
-            detach(web);
+            if (web.getParent() instanceof android.view.ViewGroup) {
+                ((android.view.ViewGroup) web.getParent()).removeView(web);
+            }
             web.destroy();
             web = null;
         }
 
         void finishRenderer(String message) {
-            if (destroyed || !sessions.containsKey(id) || (web == null && !needsWeb)) return;
+            MainActivity screen = host;
+            if (screen == null || !alive() || (web == null && !needsWeb)) return;
             needsWeb = false;
             password = null;
             ended = true;
@@ -2527,7 +2789,7 @@ public final class MainActivity extends Activity {
             session.close();
             destroyWeb();
             busy = false;
-            dock.setBusy(id, false);
+            screen.dock.setBusy(id, false);
             updateStatus(message, Tr.t(message));
             showEndCard(Tr.t("Session stopped"), Tr.t(message));
         }
@@ -2539,7 +2801,7 @@ public final class MainActivity extends Activity {
                 if (flushPending) return;
                 flushPending = true;
             }
-            ui.post(this::flushOutput);
+            MAIN.post(this::flushOutput);
         }
 
         private void flushOutput() {
@@ -2572,13 +2834,22 @@ public final class MainActivity extends Activity {
         }
 
         @Override public void onStatus(String message) {
-            ui.post(() -> {
-                if (!sessions.containsKey(id) || ended) return;
+            byte[] notice = resumeNotice;
+            if (notice != null && "Connected".equals(message)) {
+                resumeNotice = null;
+                onOutput(notice);
+            }
+            MAIN.post(() -> {
+                if (!alive() || ended) return;
+                MainActivity screen = host;
                 if ("Connected".equals(message)) {
                     shellConnected = true;
-                    if (activeSession == this && !aiOpen && ready) focusTerminal(this);
+                    lossReason = null;
                     statsNote = Tr.t("Loading server stats…");
-                    if (activeSession == this) statsBar.show(stats, statsNote);
+                    if (screen != null && activeSession == this) {
+                        if (!screen.aiOpen && ready) screen.focusTerminal(this);
+                        screen.statsBar.show(stats, statsNote);
+                    }
                     updateSshService();
                 }
                 String display = shellConnected && "Connected".equals(message)
@@ -2590,53 +2861,45 @@ public final class MainActivity extends Activity {
         }
 
         @Override public void onDistro(String value) {
-            ui.post(() -> {
-                if (!sessions.containsKey(id) || ended) return;
-                JSONObject detected = new JSONObject();
-                try { detected.put("distro", value); } catch (JSONException ignored) { return; }
-                String normalized = hostDistro(detected);
-                if (normalized.isEmpty() || normalized.equals(detectedDistro(profile))) return;
-                getPreferences(MODE_PRIVATE).edit().putString("distro_" + keyPreference(profile), normalized).apply();
-                if (page == Page.HOSTS && hostList != null) updateHostList();
+            MAIN.post(() -> {
+                MainActivity screen = host;
+                if (screen == null || !alive() || ended) return;
+                screen.rememberDistro(profile, value);
             });
         }
 
         @Override public void onStats(ServerStats value) {
-            ui.post(() -> {
-                if (!sessions.containsKey(id) || ended) return;
+            MAIN.post(() -> {
+                if (!alive() || ended) return;
                 stats = value;
                 statsNote = value == null ? Tr.t("Server stats unavailable") : "";
-                if (activeSession == this) statsBar.show(stats, statsNote);
+                MainActivity screen = host;
+                if (screen != null && activeSession == this) screen.statsBar.show(stats, statsNote);
             });
         }
 
         @Override public void onBusy(boolean value) {
-            ui.post(() -> {
-                if (!sessions.containsKey(id)) return;
+            MAIN.post(() -> {
+                if (!alive()) return;
                 busy = value && !ended;
-                dock.setBusy(id, busy);
+                MainActivity screen = host;
+                if (screen != null) screen.dock.setBusy(id, busy);
             });
         }
 
         @Override public boolean confirmHost(String message) {
+            if (silent) return false;
             CountDownLatch answered = new CountDownLatch(1);
             AtomicBoolean trusted = new AtomicBoolean(false);
-            ui.post(() -> {
-                if (destroyed || !sessions.containsKey(id) || isFinishing()) {
+            MAIN.post(() -> {
+                if (!alive() || ended) {
                     answered.countDown();
                     return;
                 }
-                trustDialog = new VaultDialog.Builder(MainActivity.this)
-                        .setTitle(Tr.t("Verify SSH host key"))
-                        .setMessage(profile.title() + "\n\n" + message)
-                        .setNegativeButton(Tr.t("Cancel"), null)
-                        .setPositiveButton(Tr.t("Trust and connect"), (dialog, which) -> trusted.set(true))
-                        .create();
-                trustDialog.setOnDismissListener(dialog -> {
-                    trustDialog = null;
-                    answered.countDown();
-                });
-                trustDialog.show();
+                trustMessage = message;
+                trustAnswer = trusted;
+                trustWaiting = answered;
+                showTrust();
             });
             try {
                 answered.await();
@@ -2647,14 +2910,25 @@ public final class MainActivity extends Activity {
             }
         }
 
+        private String lossText() {
+            SshTerminalSession.Loss loss = session.loss();
+            String text = loss == SshTerminalSession.Loss.NO_RESPONSE ? Tr.t("The server stopped responding.")
+                    : loss == SshTerminalSession.Loss.ABORTED
+                    ? Tr.t("The network connection was aborted by the system.")
+                    : Tr.t("The server closed the connection.");
+            return session.lostInBackground()
+                    ? text + "\n" + Tr.t("This happened while the app was in the background.") : text;
+        }
+
         @Override public void onClosed() {
-            ui.post(() -> {
-                if (!sessions.containsKey(id) || ended) return;
+            MAIN.post(() -> {
+                if (!alive() || ended) return;
                 password = null;
                 ended = true;
                 stats = null;
                 statsNote = "";
-                if (activeSession == this) statsBar.clear();
+                MainActivity screen = host;
+                if (screen != null && activeSession == this) screen.statsBar.clear();
                 updateSshService();
                 dismissTrust();
                 String title = Tr.t("Could not connect");
@@ -2664,17 +2938,30 @@ public final class MainActivity extends Activity {
                     reason = Tr.t("The remote shell was closed.");
                 } else if (shellConnected) {
                     title = Tr.t("Connection lost");
-                    reason = Tr.t("The server stopped responding or closed the connection.");
+                    reason = lossText();
+                    reconnectPending = session.lostInBackground();
+                } else if (lossReason != null) {
+                    title = Tr.t("Connection lost");
+                    reason = lossReason + "\n\n" + Tr.t("Automatic reconnect failed.");
                 }
                 if (shellConnected) updateStatus("SSH session ended", Tr.t("SSH session ended"));
-                else refreshWorkspacePanel();
-                showEndCard(title, reason);
-                if (key != null && !secretGiven && !secretPrompted && keyLocked()
-                        && activeSession == Connection.this && !destroyed && !isFinishing()) {
-                    restartSession(Connection.this);
-                }
+                else if (screen != null) screen.refreshWorkspacePanel();
+                endTitle = title;
+                endReason = reason;
+                retrySecret = !silent && key != null && !secretGiven && !secretPrompted && keyLocked();
+                if (!reconnectPending) present();
+                else if (screen != null && screen.started) screen.resumeSessions();
             });
         }
+    }
+
+    private void rememberDistro(Profile profile, String value) {
+        JSONObject detected = new JSONObject();
+        try { detected.put("distro", value); } catch (JSONException ignored) { return; }
+        String normalized = hostDistro(detected);
+        if (normalized.isEmpty() || normalized.equals(detectedDistro(profile))) return;
+        getPreferences(MODE_PRIVATE).edit().putString("distro_" + keyPreference(profile), normalized).apply();
+        if (page == Page.HOSTS && hostList != null) updateHostList();
     }
 
     private static final class Profile {

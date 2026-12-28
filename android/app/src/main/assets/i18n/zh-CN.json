@@ -286,7 +286,6 @@
   "Session ended": "会话已结束",
   "The remote shell was closed.": "远程 Shell 已关闭。",
   "Connection lost": "连接已断开",
-  "The server stopped responding or closed the connection.": "服务器已停止响应或关闭了连接。",
   "SSH session ended": "SSH 会话已结束",
   "S3 compatible": "兼容 S3",
   "Download from an HTTPS S3 endpoint (path-style).": "从 HTTPS S3 端点下载（路径风格）。",
@@ -415,5 +414,17 @@
   "Command on %s did not finish normally:": "%s 上的命令未正常结束：",
   "This terminal is not the one on screen now.": "此终端不是当前屏幕上显示的终端。",
   "The tool limit for one request was reached; no further commands were run.": "已达到单次请求的工具调用上限，未再运行其他命令。",
-  "The response was cut off by the provider token limit.": "响应因服务商的 token 上限而被截断。"
+  "The response was cut off by the provider token limit.": "响应因服务商的 token 上限而被截断。",
+  "Background connections": "后台连接",
+  "Battery optimization exemption: allowed": "电池优化豁免：已允许",
+  "Battery optimization exemption: not allowed": "电池优化豁免：未允许",
+  "If connections drop while the app is minimised, allow it to run without battery restrictions. Some devices, such as Huawei, also need background activity allowed in their app launch settings.": "如果应用最小化后连接中断，请允许其不受电池限制运行。某些设备（如华为）还需要在应用启动管理中允许后台活动。",
+  "Open battery settings": "打开电池设置",
+  "Unable to open system settings.": "无法打开系统设置。",
+  "Connection was lost in the background, reconnected. This is a new shell.": "连接在后台中断，已重新连接。这是一个新的 shell。",
+  "The server stopped responding.": "服务器停止响应。",
+  "The network connection was aborted by the system.": "网络连接被系统中止。",
+  "The server closed the connection.": "服务器关闭了连接。",
+  "This happened while the app was in the background.": "此情况发生在应用处于后台时。",
+  "Automatic reconnect failed.": "自动重新连接失败。"
 }

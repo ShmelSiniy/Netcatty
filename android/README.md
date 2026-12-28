@@ -1,7 +1,7 @@
 # Netcatty for Android
 
 A native Android SSH client that works with hosts, snippets and terminal
-settings from desktop Netcatty. This page describes version **0.9.5**. Get the APK from
+settings from desktop Netcatty. This page describes version **0.9.6**. Get the APK from
 [Releases](https://github.com/ShmelSiniy/Netcatty/releases) and install it over
 an earlier release to keep your data. The app is not on Google Play.
 
@@ -105,8 +105,11 @@ count, memory, disk, system-wide file descriptors (shortened, for example
 `1.8K/∞`), download and upload speed, and latency. It updates about every five
 seconds. The app detects the Linux distribution after connecting
 and uses the detected icon unless a manual icon was selected on the PC. A
-foreground service helps keep active SSH sessions running in the background;
-connections can still end if the app is destroyed or the network is lost.
+foreground service keeps the network awake while SSH sessions are open in the
+background. If the system still drops a connection there, the app reconnects once
+when you return, provided the login is saved or the key has no passphrase; the
+server then starts a new shell. If the system stops the whole app, its sessions
+end. **Settings → Background connections** opens the battery settings.
 
 ## AI provider
 

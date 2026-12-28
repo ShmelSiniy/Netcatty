@@ -12,6 +12,10 @@ on:
         description: Mark as the latest release
         type: boolean
         default: true
+      draft:
+        description: Create a draft visible only to maintainers
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -70,12 +74,14 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           NOTES: ${{ steps.version.outputs.notes }}
           LATEST: ${{ inputs.latest }}
+          DRAFT: ${{ inputs.draft }}
         run: |
+          if [[ "$DRAFT" == "true" ]]; then mode=(--draft); else mode=("--latest=$LATEST"); fi
           gh release create "android-v$VERSION" "Netcatty-Android-$VERSION.apk" \
             --target "$(git rev-parse HEAD)" \
             --title "Netcatty Android $VERSION" \
             --notes-file "$NOTES" \
-            --latest="$LATEST"
+            "${mode[@]}"
 
       - name: Remove signing key
         if: always()

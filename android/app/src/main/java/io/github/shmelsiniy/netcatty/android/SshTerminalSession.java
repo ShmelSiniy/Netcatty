@@ -43,7 +43,21 @@ public final class SshTerminalSession implements AutoCloseable {
         void onClosed();
     }
 
+    enum Loss { NO_RESPONSE, ABORTED, SERVER_CLOSED }
+
     private static final int TIMEOUT_MS = 15000;
+    private static final int ALIVE_INTERVAL_MS = 10000;
+    private static final int ALIVE_VISIBLE_COUNT = 2;
+    private static final int ALIVE_BACKGROUND_COUNT = 60;
+    private static final long ALIVE_GRACE_MS = 30000;
+    private volatile boolean background;
+    private volatile boolean unverified;
+    private volatile IOException socketFailure;
+    private volatile boolean socketEnded;
+    private volatile boolean socketSilent;
+    private volatile boolean lostInBackground;
+    private volatile long connectPatienceMs;
+    private java.util.concurrent.ScheduledFuture<?> aliveRestore;
     private static final Object PIN_LOCK = new Object();
     private final File knownHosts;
     private final Listener listener;
@@ -99,6 +113,69 @@ public final class SshTerminalSession implements AutoCloseable {
 
     boolean endedByRemoteShell() { return remoteShellExited; }
 
+    boolean lostInBackground() { return lostInBackground; }
+
+    void setConnectPatience(long millis) { connectPatienceMs = millis; }
+
+    Loss loss() {
+        IOException failure = socketFailure;
+        if (failure != null) {
+            String text = String.valueOf(failure.getMessage()).toLowerCase(Locale.ROOT);
+            if (text.contains("reset") || text.contains("broken pipe")) return Loss.SERVER_CLOSED;
+            if (text.contains("timed out")) return Loss.NO_RESPONSE;
+            return Loss.ABORTED;
+        }
+        if (socketEnded) return Loss.SERVER_CLOSED;
+        return socketSilent ? Loss.NO_RESPONSE : Loss.SERVER_CLOSED;
+    }
+
+    synchronized void setBackground(boolean value) {
+        if (background == value) return;
+        background = value;
+        unverified = !value;
+        if (aliveRestore != null) aliveRestore.cancel(false);
+        aliveRestore = null;
+        Session active = session;
+        if (active == null || closed.get()) return;
+        if (value) {
+            active.setServerAliveCountMax(ALIVE_BACKGROUND_COUNT);
+            return;
+        }
+        queue(() -> {
+            try {
+                if (active.isConnected()) active.sendKeepAliveMsg();
+            } catch (Exception ignored) { }
+        });
+        try {
+            aliveRestore = displayTimer.schedule(this::restoreAliveCount, ALIVE_GRACE_MS,
+                    java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) { }
+    }
+
+    private synchronized void restoreAliveCount() {
+        Session active = session;
+        if (!background && active != null) active.setServerAliveCountMax(ALIVE_VISIBLE_COUNT);
+    }
+
+    private synchronized void applyAliveCount() {
+        session.setServerAliveCountMax(background ? ALIVE_BACKGROUND_COUNT : ALIVE_VISIBLE_COUNT);
+    }
+
+    private void socketReceived() {
+        socketSilent = false;
+        if (!unverified) return;
+        unverified = false;
+        Session active = session;
+        if (!background && active != null) active.setServerAliveCountMax(ALIVE_VISIBLE_COUNT);
+    }
+
+    private void socketClosed(IOException failure) {
+        if (closed.get() || socketEnded || socketFailure != null) return;
+        lostInBackground = background || unverified;
+        if (failure == null) socketEnded = true;
+        else socketFailure = failure;
+    }
+
     public void connect(String host, int port, String username, String password, int columns, int rows) {
         connect(host, port, username, password, columns, rows, null);
     }
@@ -124,10 +201,11 @@ public final class SshTerminalSession implements AutoCloseable {
             JSch client = new JSch();
             client.setHostKeyRepository(new Pins());
             session = client.getSession(username, host, port);
+            session.setSocketFactory(new Sockets());
             session.setConfig("StrictHostKeyChecking", "yes");
             session.setConfig("PreferredAuthentications", key == null ? "password" : "publickey");
-            session.setServerAliveInterval(10000);
-            session.setServerAliveCountMax(2);
+            session.setServerAliveInterval(ALIVE_INTERVAL_MS);
+            applyAliveCount();
             if (closed.get()) return;
             try {
                 if (key == null) {
@@ -148,6 +226,7 @@ public final class SshTerminalSession implements AutoCloseable {
                 Arrays.fill(secret, (byte) 0);
                 if (closed.get()) return;
                 session.connect(TIMEOUT_MS);
+                applyAliveCount();
             } finally {
                 if (key != null) client.removeAllIdentity();
             }
@@ -210,6 +289,7 @@ public final class SshTerminalSession implements AutoCloseable {
             if (!closed.get()) listener.onStatus("SSH error: " + failure.getMessage());
         } finally {
             Arrays.fill(secret, (byte) 0);
+            if (!socketEnded && socketFailure == null) lostInBackground = background || unverified;
             closed.set(true);
             synchronized (ptyStateLock) {
                 activity.closed();
@@ -291,7 +371,7 @@ public final class SshTerminalSession implements AutoCloseable {
 
     private void pollStats() {
         Session active = session;
-        if (closed.get() || active == null || !active.isConnected()) return;
+        if (background || closed.get() || active == null || !active.isConnected()) return;
         ChannelExec channel = null;
         try {
             channel = (ChannelExec) active.openChannel("exec");
@@ -662,6 +742,70 @@ public final class SshTerminalSession implements AutoCloseable {
         if (worker != null) worker.interrupt();
         Session active = session;
         if (active != null) new Thread(active::disconnect, "ssh-close").start();
+    }
+
+    private final class Sockets implements com.jcraft.jsch.SocketFactory {
+        @Override public java.net.Socket createSocket(String host, int port) throws IOException {
+            long deadline = android.os.SystemClock.elapsedRealtime() + connectPatienceMs;
+            while (true) {
+                java.net.Socket socket = new java.net.Socket();
+                try {
+                    socket.connect(new java.net.InetSocketAddress(host, port), TIMEOUT_MS);
+                    return socket;
+                } catch (IOException failure) {
+                    socket.close();
+                    if (closed.get() || android.os.SystemClock.elapsedRealtime() >= deadline) throw failure;
+                    try {
+                        Thread.sleep(1000);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw failure;
+                    }
+                }
+            }
+        }
+
+        @Override public InputStream getInputStream(java.net.Socket socket) throws IOException {
+            return new java.io.FilterInputStream(socket.getInputStream()) {
+                @Override public int read() throws IOException {
+                    byte[] single = new byte[1];
+                    int count = read(single, 0, 1);
+                    return count <= 0 ? -1 : single[0] & 255;
+                }
+
+                @Override public int read(byte[] target, int offset, int length) throws IOException {
+                    try {
+                        int count = in.read(target, offset, length);
+                        if (count < 0) socketClosed(null);
+                        else socketReceived();
+                        return count;
+                    } catch (java.net.SocketTimeoutException quiet) {
+                        socketSilent = true;
+                        throw quiet;
+                    } catch (IOException failure) {
+                        socketClosed(failure);
+                        throw failure;
+                    }
+                }
+            };
+        }
+
+        @Override public OutputStream getOutputStream(java.net.Socket socket) throws IOException {
+            return new java.io.FilterOutputStream(socket.getOutputStream()) {
+                @Override public void write(int value) throws IOException {
+                    write(new byte[] {(byte) value}, 0, 1);
+                }
+
+                @Override public void write(byte[] source, int offset, int length) throws IOException {
+                    try {
+                        out.write(source, offset, length);
+                    } catch (IOException failure) {
+                        socketClosed(failure);
+                        throw failure;
+                    }
+                }
+            };
+        }
     }
 
     // One pin per endpoint, even if the server offers a different key algorithm.

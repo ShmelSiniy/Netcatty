@@ -286,7 +286,6 @@
   "Session ended": "Сеанс завершен",
   "The remote shell was closed.": "Удаленная оболочка закрыта.",
   "Connection lost": "Соединение потеряно",
-  "The server stopped responding or closed the connection.": "Сервер перестал отвечать или закрыл соединение.",
   "SSH session ended": "Сеанс SSH завершен",
   "S3 compatible": "Совместимый с S3",
   "Download from an HTTPS S3 endpoint (path-style).": "Скачать с HTTPS-эндпоинта S3 (path-style).",
@@ -415,5 +414,17 @@
   "Command on %s did not finish normally:": "Команда на %s не завершилась нормально:",
   "This terminal is not the one on screen now.": "Сейчас на экране открыт другой терминал.",
   "The tool limit for one request was reached; no further commands were run.": "Достигнут лимит действий на один запрос; дальнейшие команды не выполнялись.",
-  "The response was cut off by the provider token limit.": "Ответ оборван из-за лимита токенов провайдера."
+  "The response was cut off by the provider token limit.": "Ответ оборван из-за лимита токенов провайдера.",
+  "Background connections": "Фоновые подключения",
+  "Battery optimization exemption: allowed": "Исключение из оптимизации батареи: разрешено",
+  "Battery optimization exemption: not allowed": "Исключение из оптимизации батареи: не разрешено",
+  "If connections drop while the app is minimised, allow it to run without battery restrictions. Some devices, such as Huawei, also need background activity allowed in their app launch settings.": "Если подключения обрываются, когда приложение свёрнуто, разрешите ему работать без ограничений батареи. На некоторых устройствах, например Huawei, нужно также разрешить фоновую активность в настройках запуска приложений.",
+  "Open battery settings": "Открыть настройки батареи",
+  "Unable to open system settings.": "Не удалось открыть системные настройки.",
+  "Connection was lost in the background, reconnected. This is a new shell.": "Связь была потеряна в фоне, выполнено переподключение. Это новая оболочка.",
+  "The server stopped responding.": "Сервер перестал отвечать.",
+  "The network connection was aborted by the system.": "Сетевое соединение прервано системой.",
+  "The server closed the connection.": "Сервер закрыл соединение.",
+  "This happened while the app was in the background.": "Это произошло, пока приложение было в фоне.",
+  "Automatic reconnect failed.": "Автоматическое переподключение не удалось."
 }
