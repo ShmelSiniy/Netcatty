@@ -36,7 +36,7 @@
     cursorBlink: settings.cursorBlink ?? true,
     cursorStyle: settings.cursorStyle ?? 'block',
     fontFamily: 'monospace',
-    fontSize: settings.fontSize ?? 14,
+    fontSize: settings.fontSize ?? 11,
     scrollback: settings.scrollback ?? 10000,
     theme
   });
@@ -239,10 +239,22 @@
     terminal.focus();
   };
   let frame;
+  let sizeHeld = false;
   function refit() {
     cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(() => { if (terminal.element.clientWidth && terminal.element.clientHeight) fit.fit(); });
+    frame = requestAnimationFrame(() => {
+      if (!sizeHeld && terminal.element.clientWidth >= 40 && terminal.element.clientHeight >= 20) fit.fit();
+    });
   }
+  window.netcattyHoldSize = hold => {
+    sizeHeld = hold === true;
+    if (!sizeHeld) refit();
+  };
+  window.netcattySetFontSize = size => {
+    if (!Number.isInteger(size) || size < 8 || size > 32) return;
+    terminal.options.fontSize = size;
+    refit();
+  };
   const terminalArea = document.getElementById('terminal');
   const screen = terminal.element.querySelector('.xterm-screen');
   const selectionLayer = document.createElement('div');
@@ -457,10 +469,17 @@
       refit();
     }
   }, { passive: false });
+  function endPinch() {
+    if (pinch && terminal.options.fontSize !== pinch.fontSize &&
+        typeof NetcattyTerminal.fontSize === 'function') {
+      NetcattyTerminal.fontSize(terminal.options.fontSize);
+    }
+    pinch = null;
+  }
   terminalArea.addEventListener('touchend', event => {
-    if (event.touches.length < 2) pinch = null;
+    if (event.touches.length < 2) endPinch();
   });
-  terminalArea.addEventListener('touchcancel', () => { pinch = null; });
+  terminalArea.addEventListener('touchcancel', endPinch);
   window.addEventListener('resize', refit);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', refit);
   if (window.ResizeObserver) new ResizeObserver(refit).observe(document.getElementById('terminal'));

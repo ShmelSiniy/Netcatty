@@ -98,6 +98,11 @@ public final class MainActivity extends Activity {
     private float aiWeight = 0.4f;
     private float terminalsWeight = 0.5f;
     private boolean aiSideBySide;
+    private boolean aiTyping;
+    private boolean aiImeSeen;
+    private boolean terminalSizeHeld;
+    private int orientation;
+    private View navigationView;
     private boolean terminalsSideBySide;
     private View terminalsDivider;
     private TextView status;
@@ -206,7 +211,8 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        orientation = getResources().getConfiguration().orientation;
+        boolean landscape = orientation == Configuration.ORIENTATION_LANDSCAPE;
         aiSideBySide = landscape;
         terminalsSideBySide = landscape;
         if (state != null && state.getBoolean(SHOW_SETTINGS)) page = Page.SETTINGS;
@@ -231,7 +237,7 @@ public final class MainActivity extends Activity {
         status.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
-                statusRow.setVisibility(value.length() == 0 ? View.GONE : View.VISIBLE);
+                statusRow.setVisibility(value.length() == 0 || aiTyping ? View.GONE : View.VISIBLE);
             }
             @Override public void afterTextChanged(Editable value) {}
         });
@@ -357,6 +363,10 @@ public final class MainActivity extends Activity {
                     }
                 };
             }
+        });
+        aiPanel.setPromptListener(() -> {
+            aiImeSeen = false;
+            ui.post(this::updateAiTyping);
         });
         workspacePanel = new WorkspacePanel(this, new WorkspacePanel.Listener() {
             @Override public void onOpen(String id) { showSession(sessions.get(id)); }
@@ -632,7 +642,16 @@ public final class MainActivity extends Activity {
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         VaultStyle.applyWindow(getWindow());
-        if (wideWorkspace() != wideLayoutOnScreen) renderWorkspace();
+        if (configuration.orientation != orientation) {
+            orientation = configuration.orientation;
+            aiSideBySide = orientation == Configuration.ORIENTATION_LANDSCAPE;
+        }
+        if (wideWorkspace() != wideLayoutOnScreen) {
+            boolean typed = aiPanel.promptFocused();
+            boolean keyboard = keyboardVisible;
+            renderWorkspace();
+            if (typed) aiPanel.focusPrompt(keyboard);
+        }
         updateSessionViews();
         followSystemTheme();
     }
@@ -706,6 +725,12 @@ public final class MainActivity extends Activity {
                 restartApp(write, title, message, action);
             }
             @Override public void refresh() { renderWorkspace(); }
+            @Override public void terminalFontSizeChanged(int size) {
+                for (Connection item : sessions.values()) {
+                    if (item.ownsWeb()) item.web.evaluateJavascript(
+                            "window.netcattySetFontSize && window.netcattySetFontSize(" + size + ")", null);
+                }
+            }
             @Override public void terminalThemeChanged(String id) {
                 for (Connection item : sessions.values()) {
                     if (item.ownsWeb()) item.web.evaluateJavascript(
@@ -747,6 +772,8 @@ public final class MainActivity extends Activity {
         workspace.setGravity(Gravity.TOP);
         LinearLayout navigation = wide ? column() : row();
         navigation.setPadding(dp(6), dp(6), dp(6), dp(6));
+        navigationView = navigation;
+        navigation.setVisibility(aiTyping ? View.GONE : View.VISIBLE);
         if (wide) {
             workspace.addView(navigation, new LinearLayout.LayoutParams(dp(160), -1));
         } else {
@@ -918,7 +945,10 @@ public final class MainActivity extends Activity {
         });
         tools.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
         tools.addView(primaryButton(Tr.t("+ New Host"), () -> openEditor(null, "", -1)));
-        tools.addView(button(Tr.t("Select hosts"), this::selectHosts));
+        LinearLayout.LayoutParams selectSize = new LinearLayout.LayoutParams(dp(48), -1);
+        selectSize.leftMargin = dp(6);
+        tools.addView(VaultStyle.iconButton(this, R.drawable.vault_select, Tr.t("Select hosts"),
+                this::selectHosts, false), selectSize);
         hosts.addView(tools);
         hostList = scrollContent(hosts);
         updateHostList();
@@ -1571,6 +1601,7 @@ public final class MainActivity extends Activity {
         });
         web.setBackgroundColor(TERMINAL_BACKGROUND);
         web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setTextZoom(100);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
         web.getSettings().setBlockNetworkLoads(true);
@@ -1764,6 +1795,35 @@ public final class MainActivity extends Activity {
         }
         keyboardVisible = visible;
         dock.setPanelSize(keyboardHeight, root.getHeight() + (visible ? covered : 0));
+        updateAiTyping();
+    }
+
+    private void updateAiTyping() {
+        if (destroyed) return;
+        boolean shown = activeSession != null ? aiOpen : page == Page.CATTY || page == Page.AI_SETTINGS;
+        boolean focused = shown && aiPanel.promptFocused();
+        if (!focused) aiImeSeen = false;
+        else if (keyboardVisible) aiImeSeen = true;
+        int height = root.getHeight();
+        boolean typing = focused && keyboardVisible && (!wideWorkspace() || height < dp(480));
+        aiPanel.setTyping(typing, typing && height < dp(300), orientation == Configuration.ORIENTATION_LANDSCAPE);
+        boolean phone = getResources().getConfiguration().smallestScreenWidthDp < 600 || !wideWorkspace();
+        holdTerminalSize(focused && phone && (keyboardVisible || !aiImeSeen));
+        if (typing == aiTyping) return;
+        aiTyping = typing;
+        statusRow.setVisibility(typing || status.length() == 0 ? View.GONE : View.VISIBLE);
+        if (navigationView != null) navigationView.setVisibility(typing ? View.GONE : View.VISIBLE);
+        dock.setVisibility(activeSession != null && !typing ? View.VISIBLE : View.GONE);
+        updateAiSplit();
+    }
+
+    private void holdTerminalSize(boolean hold) {
+        if (hold == terminalSizeHeld) return;
+        terminalSizeHeld = hold;
+        for (Connection item : sessions.values()) {
+            if (item.ownsWeb()) item.web.evaluateJavascript(
+                    "window.netcattyHoldSize && window.netcattyHoldSize(" + hold + ")", null);
+        }
     }
 
     private void showVault() {
@@ -1861,11 +1921,14 @@ public final class MainActivity extends Activity {
         terminalStack.setOrientation(aiSideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         terminalAi.setVisibility(visible ? View.VISIBLE : View.GONE);
         aiDivider.setVisibility(visible ? View.VISIBLE : View.GONE);
-        terminalAi.setLayoutParams(aiSideBySide ? new LinearLayout.LayoutParams(0, -1, aiWeight)
-                : new LinearLayout.LayoutParams(-1, 0, aiWeight));
-        aiDivider.setLayoutParams(aiSideBySide ? new LinearLayout.LayoutParams(dp(12), -1)
-                : new LinearLayout.LayoutParams(-1, dp(12)));
-        float weight = visible ? 1f - aiWeight : 1f;
+        boolean collapsed = visible && aiTyping;
+        float aiShare = collapsed ? 1f : aiWeight;
+        int handle = collapsed ? 0 : dp(12);
+        terminalAi.setLayoutParams(aiSideBySide ? new LinearLayout.LayoutParams(0, -1, aiShare)
+                : new LinearLayout.LayoutParams(-1, 0, aiShare));
+        aiDivider.setLayoutParams(aiSideBySide ? new LinearLayout.LayoutParams(handle, -1)
+                : new LinearLayout.LayoutParams(-1, handle));
+        float weight = collapsed ? 0f : visible ? 1f - aiWeight : 1f;
         terminalView.setLayoutParams(aiSideBySide ? new LinearLayout.LayoutParams(0, -1, weight)
                 : new LinearLayout.LayoutParams(-1, 0, weight));
         dock.setState(visible, split, sessions.size() > 1);
@@ -1906,7 +1969,7 @@ public final class MainActivity extends Activity {
             split = false;
             splitPartner = null;
         }
-        dock.setVisibility(showing ? View.VISIBLE : View.GONE);
+        dock.setVisibility(showing && !aiTyping ? View.VISIBLE : View.GONE);
         if (!showing) dock.closePanel();
         workspace.setVisibility(showing ? View.GONE : View.VISIBLE);
         terminalStack.setVisibility(showing ? View.VISIBLE : View.GONE);
@@ -1931,6 +1994,7 @@ public final class MainActivity extends Activity {
         renderDock();
         connectButton.setEnabled(sessions.size() < MAX_SESSIONS);
         refreshWorkspacePanel();
+        updateAiTyping();
     }
 
     private void refreshWorkspacePanel() {
@@ -2104,7 +2168,19 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public String preferences() {
             JSONObject settings = desktopData.optJSONObject("terminal");
-            return settings == null ? "{}" : settings.toString();
+            try {
+                JSONObject result = settings == null ? new JSONObject() : new JSONObject(settings.toString());
+                return result.put("fontSize", Appearance.terminalFontSize(MainActivity.this)).toString();
+            } catch (JSONException impossible) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface public void fontSize(int size) {
+            if (size < Appearance.FONT_MIN || size > Appearance.FONT_MAX) return;
+            ui.post(() -> {
+                if (owner.ownsWeb()) Appearance.setTerminalFontSize(MainActivity.this, size);
+            });
         }
 
         @JavascriptInterface public String snippets() {

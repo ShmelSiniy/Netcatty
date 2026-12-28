@@ -13,6 +13,8 @@ import android.view.Window;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 
 /** Configuration-aware desktop palette and native controls. */
 final class VaultStyle {
@@ -94,6 +96,26 @@ final class VaultStyle {
         button.setMinimumWidth(0);
         button.setMinHeight(dp(context, 48));
         button.setPadding(dp(context, 12), dp(context, 8), dp(context, 12), dp(context, 8));
+        button.setOnClickListener(v -> action.run());
+        return button;
+    }
+
+    static ImageButton iconButton(Context context, int icon, String description, Runnable action, boolean primary) {
+        ImageButton button = new ImageButton(context);
+        button.setImageResource(icon);
+        button.setScaleType(ImageView.ScaleType.CENTER);
+        int[] disabled = {-android.R.attr.state_enabled};
+        int[] normal = {};
+        button.setImageTintList(new ColorStateList(new int[][] {disabled, normal},
+                new int[] {muted(context), primary ? palette.onAccent : text(context)}));
+        StateListDrawable fill = new StateListDrawable();
+        fill.addState(disabled, background(context, backgroundColor(context), border(context), 8));
+        fill.addState(normal, primary ? background(context, accent(context), 0, 14) : glass(context, false));
+        int ripple = isDark(context) && !primary ? 0x22FFFFFF : 0x2211192D;
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(ripple), fill, null));
+        button.setPadding(0, 0, 0, 0);
+        button.setContentDescription(description);
+        button.setTooltipText(description);
         button.setOnClickListener(v -> action.run());
         return button;
     }

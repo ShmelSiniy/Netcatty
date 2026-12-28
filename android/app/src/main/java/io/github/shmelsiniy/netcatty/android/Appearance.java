@@ -46,6 +46,22 @@ final class Appearance {
         return preferences(context).getString("terminalTheme", "");
     }
 
+    static final int FONT_MIN = 8;
+    static final int FONT_MAX = 32;
+    static final int FONT_DEFAULT = 11;
+
+    static int terminalFontSize(Context context) {
+        return clampFontSize(preferences(context).getInt("terminalFontSize", FONT_DEFAULT));
+    }
+
+    static void setTerminalFontSize(Context context, int size) {
+        preferences(context).edit().putInt("terminalFontSize", clampFontSize(size)).apply();
+    }
+
+    static int clampFontSize(int size) {
+        return Math.max(FONT_MIN, Math.min(FONT_MAX, size));
+    }
+
     static void setTerminalTheme(Context context, String id) {
         preferences(context).edit().putString("terminalTheme", id).apply();
     }

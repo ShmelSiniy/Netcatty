@@ -1,4 +1,8 @@
 {
+  "Back to chat": "Вернуться к чату",
+  "Terminal font size": "Размер шрифта терминала",
+  "Decrease terminal font size": "Уменьшить шрифт терминала",
+  "Increase terminal font size": "Увеличить шрифт терминала",
   "Unsupported reasoning level.": "Уровень рассуждений не поддерживается.",
   "Unsupported API format.": "Формат API не поддерживается.",
   "Enter an HTTPS base URL without credentials, query or fragment.": "Введите базовый URL HTTPS без учетных данных, параметров и фрагмента.",

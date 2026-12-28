@@ -28,6 +28,7 @@ final class AppearancePanel {
         void restart(Runnable write, String title, String message, String action);
         void refresh();
         void terminalThemeChanged(String id);
+        void terminalFontSizeChanged(int size);
     }
 
     private static final class TerminalTheme {
@@ -66,6 +67,7 @@ final class AppearancePanel {
         TerminalTheme terminal = terminalThemes().get(Appearance.terminalTheme(activity));
         add(content, Tr.f("Terminal theme \u00b7 %s", terminal == null ? Tr.t("Automatic") : terminal.name),
                 terminal == null ? null : circle(terminal.background, terminal.foreground), this::chooseTerminalTheme);
+        addFontSize(content);
         add(content, Tr.f("Language \u00b7 %s", languageName(Lang.current(activity))), null, this::chooseLanguage);
     }
 
@@ -79,6 +81,39 @@ final class AppearancePanel {
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.topMargin = dp(6);
         content.addView(button, size);
+    }
+
+    private void addFontSize(LinearLayout content) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name = new TextView(activity);
+        name.setText(Tr.t("Terminal font size"));
+        name.setTextSize(14);
+        name.setTextColor(VaultStyle.text(activity));
+        name.setPadding(dp(12), 0, dp(8), 0);
+        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView value = new TextView(activity);
+        value.setText(String.valueOf(Appearance.terminalFontSize(activity)));
+        value.setTextSize(15);
+        value.setTextColor(VaultStyle.text(activity));
+        value.setGravity(Gravity.CENTER);
+        Button smaller = VaultStyle.button(activity, "\u2212", () -> changeFontSize(value, -1), false);
+        smaller.setContentDescription(Tr.t("Decrease terminal font size"));
+        Button larger = VaultStyle.button(activity, "+", () -> changeFontSize(value, 1), false);
+        larger.setContentDescription(Tr.t("Increase terminal font size"));
+        row.addView(smaller, new LinearLayout.LayoutParams(dp(48), -2));
+        row.addView(value, new LinearLayout.LayoutParams(dp(44), -2));
+        row.addView(larger, new LinearLayout.LayoutParams(dp(48), -2));
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+        size.topMargin = dp(6);
+        content.addView(row, size);
+    }
+
+    private void changeFontSize(TextView value, int step) {
+        int size = Appearance.clampFontSize(Appearance.terminalFontSize(activity) + step);
+        Appearance.setTerminalFontSize(activity, size);
+        value.setText(String.valueOf(size));
+        host.terminalFontSizeChanged(size);
     }
 
     private static String modeName(String mode) {

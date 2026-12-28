@@ -32,12 +32,16 @@ final class AiPanel implements AutoCloseable {
     private final Activity activity;
     private final SyncedDataStore storage;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final LinearLayout view, chat, messages;
+    private final LinearLayout view, header, chat, messages;
     private final ScrollView settings, history;
     private final EditText url, model, key, prompt;
-    private final Button test, save, send, clear;
+    private final Button test, save;
+    private final android.widget.ImageButton send, clear, stop, toggle;
+    private final TextView settingsTitle, privacy;
+    private boolean typing;
+    private boolean compact;
+    private Runnable promptListener = () -> {};
     private final android.widget.Spinner apiFormat, reasoning, agentMode;
-    private final Button stop;
     private final TextView autoWarning;
     private volatile AgentPolicy.Mode liveMode = AgentPolicy.Mode.CONFIRM;
     private String lastTerminal;
@@ -64,10 +68,19 @@ final class AiPanel implements AutoCloseable {
         storage = SyncedDataStore.forAi(activity);
         view = column();
         view.setBackground(background(activity, VaultStyle.surface(activity), VaultStyle.border(activity), 12));
-        int pad = dp(activity, 12);
+        int pad = dp(activity, 8);
         view.setPadding(pad, pad, pad, pad);
-        view.addView(actions(button(activity, "✦  " + Tr.t("AI"), this::showChat, false),
-                button(activity, Tr.t("AI settings"), this::showSettings, false)));
+        header = new LinearLayout(activity);
+        header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        view.addView(header);
+        agentMode = new android.widget.Spinner(activity);
+        header.addView(agentMode, new LinearLayout.LayoutParams(0, dp(activity, 48), 1));
+        settingsTitle = label(Tr.t("AI settings"), 15, true);
+        header.addView(settingsTitle, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+        clear = iconButton(activity, R.drawable.ai_new, Tr.t("New chat"), this::resetChat, false);
+        header.addView(clear, iconSize());
+        toggle = iconButton(activity, R.drawable.vault_gear, Tr.t("AI settings"), this::toggleSettings, false);
+        header.addView(toggle, iconSize());
 
         settings = new ScrollView(activity);
         LinearLayout form = column();
@@ -101,17 +114,33 @@ final class AiPanel implements AutoCloseable {
 
         chat = column();
         view.addView(chat, flexible());
+        LinearLayout upper = column();
+        chat.addView(upper, flexible());
+        LinearLayout content = column();
+        upper.addView(content, flexible());
         provider = label("", 13, true);
         provider.setSingleLine();
-        chat.addView(provider);
+        provider.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        content.addView(provider);
         history = new ScrollView(activity);
         messages = column();
         history.addView(messages);
-        chat.addView(history, flexible());
+        content.addView(history, flexible());
+        privacy = label(Tr.t("The active SSH terminal and its visible output are shared with the AI provider."), 12, false);
+        content.addView(privacy);
         status = label("", 13, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        chat.addView(status);
-        agentMode = new android.widget.Spinner(activity);
+        status.setMaxLines(4);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        status.setVisibility(View.GONE);
+        status.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                status.setVisibility(s.length() == 0 ? View.GONE : View.VISIBLE);
+            }
+            public void afterTextChanged(Editable s) {}
+        });
+        upper.addView(status);
         styleSpinner(agentMode, Tr.t("Observer"), Tr.t("Confirm"), Tr.t("Auto"));
         agentMode.setSelection(AgentPolicy.Mode.CONFIRM.ordinal());
         agentMode.setContentDescription(Tr.t("AI permission mode"));
@@ -124,20 +153,30 @@ final class AiPanel implements AutoCloseable {
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
         });
-        chat.addView(agentMode);
         autoWarning = label(Tr.t("Auto: AI runs commands without confirmation"), 13, true);
         autoWarning.setTextColor(VaultStyle.destructive(activity));
         autoWarning.setVisibility(View.GONE);
+        autoWarning.setMaxLines(3);
+        autoWarning.setEllipsize(android.text.TextUtils.TruncateAt.END);
         chat.addView(autoWarning);
-        chat.addView(label(Tr.t("The active SSH terminal and its visible output are shared with the AI provider."), 13, false));
-        prompt = field(chat, null, Tr.t("Ask AI…"), InputType.TYPE_TEXT_FLAG_MULTI_LINE, 16000);
+        LinearLayout inputRow = new LinearLayout(activity);
+        inputRow.setGravity(android.view.Gravity.BOTTOM);
+        chat.addView(inputRow);
+        prompt = field(inputRow, null, Tr.t("Ask AI…"), InputType.TYPE_TEXT_FLAG_MULTI_LINE, 16000);
+        prompt.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
         prompt.setMaxLines(4);
-        clear = button(activity, Tr.t("New chat"), this::resetChat, false);
-        send = button(activity, Tr.t("Send"), () -> request(false), true);
-        chat.addView(actions(clear, send));
-        stop = button(activity, Tr.t("Stop AI"), this::cancelRequest, false);
+        prompt.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
+        prompt.setOnFocusChangeListener((item, focused) -> promptListener.run());
+        prompt.setOnTouchListener((item, event) -> {
+            if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) promptListener.run();
+            return false;
+        });
+        send = iconButton(activity, R.drawable.ai_send, Tr.t("Send"), () -> request(false), true);
+        inputRow.addView(send, iconSize());
+        stop = iconButton(activity, R.drawable.ai_stop, Tr.t("Stop AI"), this::cancelRequest, false);
         stop.setVisibility(View.GONE);
-        chat.addView(stop);
+        inputRow.addView(stop, iconSize());
 
         JSONObject data = storage.load();
         apiFormat.setSelection("anthropic".equals(data.optString("format")) ? 1 : 0);
@@ -231,9 +270,68 @@ final class AiPanel implements AutoCloseable {
         terminalTitle = title;
     }
 
+    private LinearLayout.LayoutParams iconSize() {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(activity, 48), dp(activity, 48));
+        params.leftMargin = dp(activity, 6);
+        return params;
+    }
+
+    void setPromptListener(Runnable listener) { promptListener = listener; }
+
+    boolean promptFocused() {
+        View focused = view.findFocus();
+        return focused instanceof EditText && focused.isShown();
+    }
+
+    void focusPrompt(boolean keyboard) {
+        prompt.requestFocus();
+        if (keyboard) {
+            prompt.post(() -> activity.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .showSoftInput(prompt, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT));
+        }
+    }
+
+    void setTyping(boolean nextTyping, boolean nextCompact, boolean landscape) {
+        int lines = nextTyping && landscape ? 2 : 4;
+        if (prompt.getMaxLines() != lines) prompt.setMaxLines(lines);
+        if (typing == nextTyping && compact == nextCompact) return;
+        typing = nextTyping;
+        compact = nextCompact;
+        privacy.setVisibility(typing ? View.GONE : View.VISIBLE);
+        header.setVisibility(compact ? View.GONE : View.VISIBLE);
+        provider.setVisibility(compact ? View.GONE : View.VISIBLE);
+        int pad = dp(activity, compact ? 4 : 8);
+        view.setPadding(pad, pad, pad, pad);
+        int gap = dp(activity, compact ? 0 : 8);
+        for (TextView line : new TextView[]{status, autoWarning}) {
+            line.setPadding(0, gap / 2, 0, compact ? dp(activity, 2) : gap / 2);
+        }
+        status.setMaxLines(compact ? 1 : 4);
+        autoWarning.setMaxLines(compact ? 1 : 3);
+        if (typing) history.post(() -> history.scrollTo(0, messages.getHeight()));
+    }
+
+    private void toggleSettings() {
+        if (settings.getVisibility() == View.VISIBLE) showChat();
+        else showSettings();
+    }
+
+    private void showHeader(boolean inSettings) {
+        agentMode.setVisibility(inSettings ? View.GONE : View.VISIBLE);
+        clear.setVisibility(inSettings ? View.GONE : View.VISIBLE);
+        settingsTitle.setVisibility(inSettings ? View.VISIBLE : View.GONE);
+        toggle.setVisibility(inSettings && saved == null ? View.GONE : View.VISIBLE);
+        toggle.setImageResource(inSettings ? R.drawable.dock_back : R.drawable.vault_gear);
+        String description = inSettings ? Tr.t("Back to chat") : Tr.t("AI settings");
+        toggle.setContentDescription(description);
+        toggle.setTooltipText(description);
+    }
+
     void showSettings() {
+        if (prompt.isFocused()) prompt.clearFocus();
         chat.setVisibility(View.GONE);
         settings.setVisibility(View.VISIBLE);
+        showHeader(true);
     }
 
     void showChat() {
@@ -243,6 +341,7 @@ final class AiPanel implements AutoCloseable {
         }
         settings.setVisibility(View.GONE);
         chat.setVisibility(View.VISIBLE);
+        showHeader(false);
     }
 
     private AiClient readFields() {
@@ -285,6 +384,9 @@ final class AiPanel implements AutoCloseable {
             return;
         }
         if (!testing) {
+            activity.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .hideSoftInputFromWindow(prompt.getWindowToken(), 0);
+            prompt.clearFocus();
             final long generation = ++requestGeneration;
             busy(true);
             status.setText(Tr.t("Reading active terminal…"));
@@ -466,6 +568,7 @@ final class AiPanel implements AutoCloseable {
         }
         reasoning.setEnabled(!busy);
         stop.setVisibility(busy ? View.VISIBLE : View.GONE);
+        send.setVisibility(busy ? View.GONE : View.VISIBLE);
     }
 
     private LinearLayout column() {
