@@ -37,6 +37,8 @@
     cursorStyle: settings.cursorStyle ?? 'block',
     fontFamily: 'monospace',
     fontSize: settings.fontSize ?? 11,
+    cols: settings.cols ?? 80,
+    rows: settings.rows ?? 24,
     scrollback: settings.scrollback ?? 10000,
     theme
   });
@@ -134,7 +136,21 @@
     handledComposition = false;
     composed = '';
   }, true);
+  let userData = false;
+  let replaying = false;
+  const coreService = terminal._core && terminal._core.coreService;
+  const tracksUserInput = Boolean(coreService && typeof coreService.onUserInput === 'function');
+  if (tracksUserInput) coreService.onUserInput(() => { userData = true; });
   terminal.onData(data => {
+    const fromUser = !tracksUserInput || userData;
+    userData = false;
+    if (!fromUser) {
+      if (replaying) return;
+      if (typeof NetcattyTerminal.reply === 'function') {
+        NetcattyTerminal.reply(data);
+        return;
+      }
+    }
     if (handledComposition) return;
     if (suppressCommit !== null && data.startsWith(suppressCommit)) {
       data = data.slice(suppressCommit.length);
@@ -200,6 +216,8 @@
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     terminal.write(bytes, scheduleAddressRefresh);
   };
+  window.netcattyReplayBegin = () => { replaying = true; };
+  window.netcattyReplayEnd = () => terminal.write('', () => { replaying = false; });
   window.netcattyAiContext = () => {
     const buffer = terminal.buffer.active;
     const lines = [];
@@ -240,10 +258,11 @@
   };
   let frame;
   let sizeHeld = false;
+  const measurable = () => terminal.element.clientWidth >= 40 && terminal.element.clientHeight >= 20;
   function refit() {
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
-      if (!sizeHeld && terminal.element.clientWidth >= 40 && terminal.element.clientHeight >= 20) fit.fit();
+      if (!sizeHeld && measurable()) fit.fit();
     });
   }
   window.netcattyHoldSize = hold => {
@@ -483,7 +502,7 @@
   window.addEventListener('resize', refit);
   if (window.visualViewport) window.visualViewport.addEventListener('resize', refit);
   if (window.ResizeObserver) new ResizeObserver(refit).observe(document.getElementById('terminal'));
-  fit.fit();
+  if (measurable()) fit.fit();
   NetcattyTerminal.palette(String(theme.background), String(theme.foreground), String(theme.cursor));
   NetcattyTerminal.ready();
 })();

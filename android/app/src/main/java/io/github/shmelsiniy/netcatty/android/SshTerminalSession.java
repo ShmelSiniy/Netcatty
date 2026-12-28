@@ -61,6 +61,13 @@ public final class SshTerminalSession implements AutoCloseable {
     private boolean submissionSawBusy;
     private long submissionBusyGeneration;
     private volatile PtyCommandCapture ptyCapture;
+    private boolean captureUserTyped;
+    private boolean captureInputSubmitted;
+    private boolean captureInterrupted;
+    private boolean strayReply;
+    private static final long COMPLETION_LIMIT_MS = 30 * 60 * 1000L;
+    private static final long DISPATCH_LIMIT_MS = 30000;
+    private static final long PROMPT_BACK_MS = 2000;
     private PtyDisplayFilter ptyDisplayFilter;
     private final java.util.concurrent.ScheduledExecutorService displayTimer = Executors.newSingleThreadScheduledExecutor();
     private java.util.concurrent.ScheduledFuture<?> displayFlush;
@@ -342,8 +349,8 @@ public final class SshTerminalSession implements AutoCloseable {
     }
 
     /** Executes a POSIX shell command in the existing terminal, when readiness is known. */
-    String executeAgentInPty(String command, java.util.function.BooleanSupplier valid, boolean allowLikelyPrompt)
-            throws IOException, InterruptedException {
+    String executeAgentInPty(String command, java.util.function.BooleanSupplier valid, boolean allowLikelyPrompt,
+                             java.util.function.LongConsumer elapsed) throws IOException, InterruptedException {
         if (command == null || command.trim().isEmpty() || command.length() > 4000
                 || command.indexOf('\0') >= 0 || command.indexOf('\r') >= 0) {
             throw new AgentLoop.CommandNotSent("Invalid command.");
@@ -365,7 +372,7 @@ public final class SshTerminalSession implements AutoCloseable {
         while (true) {
             if (Thread.currentThread().isInterrupted() || !valid.getAsBoolean()) throw new InterruptedException();
             synchronized (ptyStateLock) {
-                if (closed.get()) throw new IOException("SSH session is closed.");
+                if (closed.get()) throw new AgentLoop.SessionClosed();
                 if (pendingUserWrites == 0 && !dirtyUserEdit && ptyCapture == null && (ptyReadiness.readyGeneration() >= 0
                         || (allowLikelyPrompt && !ptyReadiness.isHardBusy() && ptyPrompt.readyGeneration() >= 0))) break;
             }
@@ -382,6 +389,7 @@ public final class SshTerminalSession implements AutoCloseable {
                         ? ptyPrompt.readyGeneration() : -1;
                 dispatched = writer.submit(() -> {
                 OutputStream stream;
+                boolean clearLine = false;
                 synchronized (ptyStateLock) {
                     if (abandoned.get() || Thread.currentThread().isInterrupted() || closed.get()
                             || !valid.getAsBoolean() || input == null || ptyCapture != null
@@ -392,6 +400,11 @@ public final class SshTerminalSession implements AutoCloseable {
                         throw new java.util.concurrent.CompletionException(notReady(allowLikelyPrompt));
                     }
                     ptyCapture = capture;
+                    captureUserTyped = false;
+                    captureInputSubmitted = false;
+                    captureInterrupted = false;
+                    if (strayReply) clearLine = true;
+                    strayReply = false;
                     ptyPrompt.userInput();
                     activity.submit();
                     reportBusy();
@@ -404,6 +417,7 @@ public final class SshTerminalSession implements AutoCloseable {
                     stream = input;
                 }
                 try {
+                    if (clearLine) stream.write(new byte[] {5, 21});
                     stream.write(script.getBytes(StandardCharsets.UTF_8));
                     stream.flush();
                 } catch (IOException failure) {
@@ -413,34 +427,119 @@ public final class SshTerminalSession implements AutoCloseable {
                 });
             }
         } catch (RejectedExecutionException closedWriter) {
-            throw new IOException("SSH session is closed.", closedWriter);
+            throw new AgentLoop.SessionClosed();
         }
-        long deadline = android.os.SystemClock.elapsedRealtime() + 30000;
+        long started = android.os.SystemClock.elapsedRealtime();
         try {
-            dispatched.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            while (true) {
+                try {
+                    dispatched.get(50, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    break;
+                } catch (java.util.concurrent.TimeoutException pending) {
+                    if (closed.get()) {
+                        throw interrupted(capture, "The SSH session closed before the command finished.", true);
+                    }
+                    if (android.os.SystemClock.elapsedRealtime() - started >= DISPATCH_LIMIT_MS) {
+                        throw interrupted(capture, "Terminal dispatch timed out.", false);
+                    }
+                }
+            }
+            long promptBack = 0;
+            long reported = 0;
             while (!capture.isFinished()) {
-                if (ptyCapture != capture) throw new IOException("Terminal input changed; command may still be running.");
-                if (closed.get() || !valid.getAsBoolean()) throw new IOException("Session changed; command may still be running.");
-                if (android.os.SystemClock.elapsedRealtime() >= deadline) throw new IOException("Command timed out; it may still be running.");
+                if (Thread.currentThread().isInterrupted() || !valid.getAsBoolean()) throw new InterruptedException();
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (closed.get()) throw interrupted(capture, "The SSH session closed before the command finished.", true);
+                if (ptyCapture != capture) throw interrupted(capture, "Terminal output capture was lost.", false);
+                if (now - started >= COMPLETION_LIMIT_MS) {
+                    throw interrupted(capture, "The command has not finished after 30 minutes.", false);
+                }
+                if (!capture.isStarted() && now - started >= DISPATCH_LIMIT_MS) {
+                    throw interrupted(capture, "The shell did not start the command within 30 seconds.", false);
+                }
+                boolean back;
+                synchronized (ptyStateLock) {
+                    back = ptyReadiness.readyGeneration() >= 0
+                            || (captureInterrupted && ptyPrompt.readyGeneration() >= 0);
+                }
+                if (!back) promptBack = 0;
+                else if (promptBack == 0) promptBack = now;
+                else if (now - promptBack >= PROMPT_BACK_MS && !capture.isFinished()) {
+                    throw interrupted(capture, "The shell returned to its prompt without finishing the command.", false);
+                }
+                long seconds = (now - started) / 1000;
+                if (seconds != reported) {
+                    reported = seconds;
+                    elapsed.accept(seconds);
+                }
                 Thread.sleep(50);
             }
-            if (closed.get() || !valid.getAsBoolean() || ptyCapture != capture)
-                throw new IOException("Session changed; command may have run.");
-            return capture.result();
-        } catch (java.util.concurrent.TimeoutException timeout) {
-            throw new IOException("Terminal dispatch timed out; command may have run.", timeout);
+            if (!valid.getAsBoolean()) throw new InterruptedException();
+            synchronized (ptyStateLock) {
+                return capture.result() + (captureUserTyped
+                        ? "\n[The user typed into the terminal while this command ran; the output may include that input.]"
+                        : "");
+            }
         } catch (java.util.concurrent.ExecutionException failure) {
             Throwable cause = failure.getCause();
             if (cause instanceof java.util.concurrent.CompletionException) cause = cause.getCause();
             if (cause instanceof AgentLoop.BootstrapRequired) throw (AgentLoop.BootstrapRequired) cause;
             if (cause instanceof AgentLoop.ShellNotReady) throw (AgentLoop.ShellNotReady) cause;
-            throw new IOException("Terminal write failed; command may have run.", failure);
+            throw interrupted(capture, "Terminal write failed.", closed.get());
         } finally {
             synchronized (ptyStateLock) {
                 abandoned.set(true);
                 if (ptyCapture == capture) ptyCapture = null;
+                if (capture.isFinished() && captureUserTyped && captureInputSubmitted && awaitingSubmittedPrompt) {
+                    submissionSawBusy = true;
+                    if (ptyReadiness.readyGeneration() >= 0) {
+                        dirtyUserEdit = false;
+                        awaitingSubmittedPrompt = false;
+                        submissionSawBusy = false;
+                    }
+                }
             }
             dispatched.cancel(true);
+        }
+    }
+
+    private static AgentLoop.CommandInterrupted interrupted(PtyCommandCapture capture, String reason,
+                                                           boolean sessionClosed) {
+        return new AgentLoop.CommandInterrupted(reason, capture.partial(), sessionClosed);
+    }
+
+    void writeReply(byte[] bytes) {
+        synchronized (ptyStateLock) {
+            if (closed.get()) return;
+            if (ptyCapture == null) {
+                if (!noteUserInput()) return;
+                try {
+                    write(bytes);
+                } finally {
+                    finishNotedInput();
+                }
+                return;
+            }
+            OutputStream stream = input;
+            if (stream == null) return;
+            strayReply = true;
+            byte[] copy = bytes.clone();
+            queue(() -> {
+                try {
+                    stream.write(copy);
+                    stream.flush();
+                } catch (IOException failure) {
+                    close();
+                }
+            });
+        }
+    }
+
+    private void noteCaptureInput() {
+        PtyCommandCapture capture = ptyCapture;
+        if (capture != null && !capture.isFinished()) {
+            captureUserTyped = true;
+            captureInputSubmitted = false;
         }
     }
 
@@ -455,7 +554,7 @@ public final class SshTerminalSession implements AutoCloseable {
             userInputGeneration++;
             ptyReadiness.userInput();
             ptyPrompt.userInput();
-            ptyCapture = null;
+            noteCaptureInput();
             return true;
         }
     }
@@ -473,9 +572,18 @@ public final class SshTerminalSession implements AutoCloseable {
             final long writeGeneration = userInputGeneration;
             ptyReadiness.userInput();
             ptyPrompt.userInput();
-            ptyCapture = null;
+            noteCaptureInput();
             OutputStream stream = input;
             if (stream == null || closed.get()) return;
+            if (ptyCapture != null && !ptyCapture.isFinished() && bytes.length > 0) {
+                boolean escape = false;
+                for (byte value : bytes) {
+                    if (value == 27) escape = true;
+                    if (value == 3) captureInterrupted = true;
+                }
+                int last = bytes[bytes.length - 1];
+                captureInputSubmitted = !escape && (last == 13 || last == 10 || last == 3);
+            }
             activity.input(bytes);
             reportBusy();
             byte[] copy = bytes.clone();

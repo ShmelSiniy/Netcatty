@@ -68,7 +68,7 @@ final class AppearancePanel {
         add(content, Tr.f("Terminal theme \u00b7 %s", terminal == null ? Tr.t("Automatic") : terminal.name),
                 terminal == null ? null : circle(terminal.background, terminal.foreground), this::chooseTerminalTheme);
         addFontSize(content);
-        add(content, Tr.f("Language \u00b7 %s", languageName(Lang.current(activity))), null, this::chooseLanguage);
+        add(content, Tr.f("Language \u00b7 %s", Lang.label(Lang.current(activity))), null, this::chooseLanguage);
     }
 
     private void add(LinearLayout content, String label, LayerDrawable swatch, Runnable action) {
@@ -119,10 +119,6 @@ final class AppearancePanel {
     private static String modeName(String mode) {
         return Appearance.SYSTEM.equals(mode) ? Tr.t("System")
                 : Appearance.DARK.equals(mode) ? Tr.t("Dark") : Tr.t("Light");
-    }
-
-    private static String languageName(String language) {
-        return Lang.RUSSIAN.equals(language) ? "\u0420\u0443\u0441\u0441\u043a\u0438\u0439" : "English";
     }
 
     private static String presetName(boolean dark, String id) {
@@ -267,11 +263,16 @@ final class AppearancePanel {
     }
 
     private void chooseLanguage() {
-        String[] languages = {Lang.ENGLISH, Lang.RUSSIAN};
+        String[] languages = Lang.LANGUAGES;
         String current = Lang.current(activity);
+        String[] names = new String[languages.length];
+        int selected = 0;
+        for (int i = 0; i < languages.length; i++) {
+            names[i] = Lang.label(languages[i]);
+            if (languages[i].equals(current)) selected = i;
+        }
         new VaultDialog.Builder(activity).setTitle(Tr.t("Language"))
-                .setSingleChoiceItems(new String[] {languageName(languages[0]), languageName(languages[1])},
-                        Lang.RUSSIAN.equals(current) ? 1 : 0, (dialog, index) -> {
+                .setSingleChoiceItems(names, selected, (dialog, index) -> {
                             dialog.dismiss();
                             if (languages[index].equals(current)) return;
                             host.restart(() -> Appearance.preferences(activity).edit()

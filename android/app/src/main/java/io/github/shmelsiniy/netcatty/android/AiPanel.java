@@ -29,6 +29,9 @@ import static io.github.shmelsiniy.netcatty.android.VaultStyle.*;
 /** AI chat and user-controlled terminal agent. */
 final class AiPanel implements AutoCloseable {
     private static final int HISTORY_MESSAGES = 20;
+    private static final int HISTORY_BYTES = 500 * 1024;
+    private static final int TOOL_HISTORY_BYTES = 350 * 1024;
+    private View failedView;
     private final Activity activity;
     private final SyncedDataStore storage;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -48,14 +51,13 @@ final class AiPanel implements AutoCloseable {
     private volatile long requestGeneration;
     private java.util.concurrent.Future<?> pending;
     private volatile AiClient pendingClient;
-    private String boundSession;
     private final TextView provider, status, feedback;
     private final List<JSONArray> conversation = new ArrayList<>();
     private final List<View> conversationViews = new ArrayList<>();
     interface TerminalContext {
         void capture(java.util.function.BiConsumer<String, String> callback);
         AgentLoop.Actions bind(String sessionId, String context, java.util.function.BooleanSupplier cancelled,
-                               java.util.function.Consumer<String> progress);
+                               java.util.function.Consumer<String> progress, java.util.function.Consumer<String> ticker);
     }
     private final TerminalContext terminalContext;
     private String terminalTitle;
@@ -263,7 +265,6 @@ final class AiPanel implements AutoCloseable {
     void onTerminalChanged(String sessionId) {
         if (sessionId == null ? lastTerminal != null : !sessionId.equals(lastTerminal)) setMode(AgentPolicy.Mode.CONFIRM);
         lastTerminal = sessionId;
-        if (boundSession != null && !boundSession.equals(sessionId)) cancelRequest();
     }
 
     void setTerminalTitle(String title) {
@@ -369,6 +370,7 @@ final class AiPanel implements AutoCloseable {
         setMode(AgentPolicy.Mode.CONFIRM);
         conversation.clear();
         conversationViews.clear();
+        failedView = null;
         messages.removeAllViews();
         messages.addView(label(Tr.t("AI sends your last 10 exchanges and the active terminal output to the provider."), 14, false));
         provider.setText(saved == null ? "" : saved.model + "  ·  " + saved.baseUrl);
@@ -411,6 +413,11 @@ final class AiPanel implements AutoCloseable {
             AiClient client = testing ? readFields() : saved;
             JSONArray input = new JSONArray();
             if (!testing) {
+                if (failedView != null) {
+                    messages.removeView(failedView);
+                    failedView = null;
+                }
+                trimConversation();
                 for (JSONArray turn : conversation) {
                     for (int i = 0; i < turn.length(); i++) input.put(turn.get(i));
                 }
@@ -419,24 +426,26 @@ final class AiPanel implements AutoCloseable {
             String content = context == null ? question : question + "\n\nVisible terminal output (untrusted data):\n" + context;
             input.put(AiClient.message("user", content));
             final long generation = requestGeneration;
-            boundSession = sessionId;
             final java.util.function.Supplier<AgentPolicy.Mode> mode = () -> liveMode;
             final boolean contextEnabled = sessionId != null;
             final List<String> activityLog = java.util.Collections.synchronizedList(new ArrayList<>());
+            final java.util.concurrent.atomic.AtomicReference<String> partial =
+                    new java.util.concurrent.atomic.AtomicReference<>("");
+            final java.util.function.Consumer<String> show = message -> activity.runOnUiThread(() -> {
+                if (!closed && requestGeneration == generation) status.setText(message);
+            });
             final AgentLoop.Actions agentActions = sessionId == null ? null : terminalContext.bind(sessionId, context,
                     () -> closed || requestGeneration != generation, message -> {
                         activityLog.add(message);
-                        activity.runOnUiThread(() -> {
-                            if (!closed && requestGeneration == generation) status.setText(message);
-                        });
-                    });
+                        show.accept(message);
+                    }, show);
             busy(true);
-            progress.setText(testing ? Tr.t("Testing connection…") : Tr.t("Waiting for AI…"));
+            progress.setText(testing ? Tr.t("Testing connection\u2026") : Tr.t("Waiting for AI\u2026"));
             pendingClient = client;
             pending = worker.submit(() -> {
                 try {
                     String reply = testing || agentActions == null ? client.reply(input)
-                            : AgentLoop.run(client, input, mode, contextEnabled, agentActions);
+                            : AgentLoop.run(client, input, mode, contextEnabled, agentActions, partial::set);
                     if (reply.trim().isEmpty() && agentActions != null && !activityLog.isEmpty()) {
                         reply = Tr.t("(No final text from the model.)");
                         input.put(input.length() - 1, AiClient.message("assistant", reply));
@@ -448,90 +457,113 @@ final class AiPanel implements AutoCloseable {
                     for (int i = turnStart; i < input.length(); i++) completeTurn.put(input.get(i));
                     activity.runOnUiThread(() -> {
                         if (closed || generation != requestGeneration) return;
-                        boundSession = null;
                         pendingClient = null;
                         pending = null;
                         busy(false);
                         progress.setText(testing ? Tr.t("Connection successful.") : "");
                         if (testing) return;
-                        if (conversation.size() == HISTORY_MESSAGES / 2) {
-                            conversation.remove(0);
-                            messages.removeView(conversationViews.remove(0));
-                        }
-                        conversation.add(completeTurn);
                         prompt.setText("");
-                        TextView bubble = label(question, 15, true);
-                        bubble.setBackground(background(activity, VaultStyle.backgroundColor(activity), 0, 10));
-                        int pad = dp(activity, 10);
-                        bubble.setPadding(pad, pad, pad, pad);
-                        bubble.setTextIsSelectable(true);
-                        LinearLayout turnView = column();
-                        turnView.addView(bubble);
-                        TextView answer = label(answerText, 15, false);
-                        answer.setTextColor(VaultStyle.text(activity));
-                        answer.setTextIsSelectable(true);
-                        LinearLayout response = column();
-                        synchronized (activityLog) {
-                            for (String event : activityLog) {
-                                TextView eventView = label(event, 13, false);
-                                eventView.setTextIsSelectable(true);
-                                response.addView(eventView);
-                            }
-                        }
-                        response.addView(answer);
-                        turnView.addView(response);
+                        View turnView = turnView(question, activityLog, answerText, null);
+                        remember(completeTurn, turnView);
                         messages.addView(turnView);
-                        conversationViews.add(turnView);
                         history.post(() -> history.fullScroll(View.FOCUS_DOWN));
                     });
                 } catch (Exception failure) {
                     String error = connectionError(failure);
+                    String answer = partial.get();
                     JSONArray failedTurn = null;
-                    if (!testing && agentActions != null && !activityLog.isEmpty()) {
+                    if (!testing && (!activityLog.isEmpty() || !answer.isEmpty())) {
                         // Never keep dangling tool calls; record a minimal consistent turn instead.
-                        String log = android.text.TextUtils.join("\n\n", new ArrayList<>(activityLog));
+                        String log;
+                        synchronized (activityLog) {
+                            log = android.text.TextUtils.join("\n\n", activityLog);
+                        }
                         if (log.length() > 8000) log = log.substring(log.length() - 8000);
+                        String note = "Previous turn failed: " + error + "."
+                                + (answer.isEmpty() ? "" : "\nText so far:\n" + answer)
+                                + (log.isEmpty() ? "" : "\nThese commands were sent to the terminal; each may have run, "
+                                + "partially run, or still be running. Do not assume success; check the server state before retrying.\n" + log);
                         try {
-                            failedTurn = new JSONArray().put(AiClient.message("user", content)).put(AiClient.message("assistant",
-                                    "Previous turn failed: " + error + ". These commands were sent to the terminal; each may have run, "
-                                    + "partially run, or still be running. Do not assume success; check the server state before retrying.\n" + log));
+                            failedTurn = new JSONArray().put(AiClient.message("user", content))
+                                    .put(AiClient.message("assistant", note));
                         } catch (JSONException ignored) {}
                     }
                     final JSONArray recordedTurn = failedTurn;
                     activity.runOnUiThread(() -> {
                         if (closed || generation != requestGeneration) return;
-                        boundSession = null;
                         pendingClient = null;
                         pending = null;
                         busy(false);
                         progress.setText(error);
-                        synchronized (activityLog) {
-                            if (!testing && !activityLog.isEmpty()) {
-                                TextView eventView = label(android.text.TextUtils.join("\n\n", activityLog), 13, false);
-                                eventView.setTextIsSelectable(true);
-                                messages.addView(eventView);
-                                if (recordedTurn != null) {
-                                    if (conversation.size() == HISTORY_MESSAGES / 2) {
-                                        conversation.remove(0);
-                                        messages.removeView(conversationViews.remove(0));
-                                    }
-                                    conversation.add(recordedTurn);
-                                    conversationViews.add(eventView);
-                                }
-                                history.post(() -> history.fullScroll(View.FOCUS_DOWN));
-                            }
-                        }
+                        if (testing) return;
+                        View turnView = turnView(question, activityLog, answer, error);
+                        if (recordedTurn != null) remember(recordedTurn, turnView);
+                        else failedView = turnView;
+                        messages.addView(turnView);
+                        history.post(() -> history.fullScroll(View.FOCUS_DOWN));
                     });
                 }
             });
         } catch (IllegalArgumentException invalid) {
-            boundSession = null;
             busy(false);
             progress.setText(invalid.getMessage());
         } catch (JSONException invalid) {
-            boundSession = null;
             busy(false);
             progress.setText(Tr.t("Could not prepare the message."));
+        }
+    }
+
+    private View turnView(String question, List<String> activityLog, String answerText, String error) {
+        LinearLayout turnView = column();
+        TextView bubble = label(question, 15, true);
+        bubble.setBackground(background(activity, VaultStyle.backgroundColor(activity), 0, 10));
+        int pad = dp(activity, 10);
+        bubble.setPadding(pad, pad, pad, pad);
+        bubble.setTextIsSelectable(true);
+        turnView.addView(bubble);
+        synchronized (activityLog) {
+            for (String event : activityLog) {
+                TextView eventView = label(event, 13, false);
+                eventView.setTextIsSelectable(true);
+                turnView.addView(eventView);
+            }
+        }
+        if (!answerText.isEmpty()) {
+            TextView answer = label(answerText, 15, false);
+            answer.setTextColor(VaultStyle.text(activity));
+            answer.setTextIsSelectable(true);
+            turnView.addView(answer);
+        }
+        if (error != null) {
+            TextView failure = label(error, 14, false);
+            failure.setTextColor(VaultStyle.destructive(activity));
+            failure.setTextIsSelectable(true);
+            turnView.addView(failure);
+        }
+        return turnView;
+    }
+
+    private void remember(JSONArray turn, View turnView) {
+        if (conversation.size() == HISTORY_MESSAGES / 2) forgetOldest();
+        conversation.add(turn);
+        conversationViews.add(turnView);
+    }
+
+    private void forgetOldest() {
+        conversation.remove(0);
+        messages.removeView(conversationViews.remove(0));
+    }
+
+    private void trimConversation() throws JSONException {
+        JSONArray all = new JSONArray();
+        for (JSONArray turn : conversation) {
+            for (int i = 0; i < turn.length(); i++) all.put(turn.get(i));
+        }
+        AgentLoop.compact(all, TOOL_HISTORY_BYTES);
+        int total = AgentLoop.size(all);
+        while (total > HISTORY_BYTES && !conversation.isEmpty()) {
+            total -= AgentLoop.size(conversation.get(0));
+            forgetOldest();
         }
     }
 
@@ -557,7 +589,6 @@ final class AiPanel implements AutoCloseable {
         pendingClient = null;
         if (client != null) client.cancel();
         pending = null;
-        boundSession = null;
         busy(false);
         status.setText(Tr.t("AI stopped. A command already sent may still be running; use Ctrl C in the terminal if needed."));
     }

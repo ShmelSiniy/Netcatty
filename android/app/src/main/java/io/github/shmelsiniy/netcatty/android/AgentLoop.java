@@ -18,9 +18,14 @@ final class AgentLoop {
         String execute(String command, boolean requireApproval) throws Exception;
     }
 
+    static final int MAX_STEPS = 30;
+    static final int MAX_CALLS = 60;
+    private static final int HISTORY_BYTES = 700 * 1024;
+    private static final String TRIMMED = "\n[Older output trimmed]";
+
     static String run(AiClient client, JSONArray messages, java.util.function.Supplier<AgentPolicy.Mode> mode,
-                      boolean contextEnabled, Actions actions) throws Exception {
-        return run(client::complete, client.format, messages, mode, contextEnabled, actions);
+                      boolean contextEnabled, Actions actions, java.util.function.Consumer<String> partial) throws Exception {
+        return run(client::complete, client.format, messages, mode, contextEnabled, actions, partial);
     }
 
     static String run(Provider provider, String format, JSONArray messages, AgentPolicy.Mode mode,
@@ -28,34 +33,51 @@ final class AgentLoop {
         return run(provider, format, messages, () -> mode, contextEnabled, actions);
     }
 
-    /** The tool list uses the mode at start; every call is authorized with the mode current at dispatch. */
     static String run(Provider provider, String format, JSONArray messages, java.util.function.Supplier<AgentPolicy.Mode> mode,
                       boolean contextEnabled, Actions actions) throws Exception {
+        return run(provider, format, messages, mode, contextEnabled, actions, value -> { });
+    }
+
+    /** The tool list uses the mode at start; every call is authorized with the mode current at dispatch. */
+    static String run(Provider provider, String format, JSONArray messages, java.util.function.Supplier<AgentPolicy.Mode> mode,
+                      boolean contextEnabled, Actions actions, java.util.function.Consumer<String> partial) throws Exception {
         JSONArray tools = tools(format, mode.get(), contextEnabled);
         HashSet<String> seen = new HashSet<>();
         StringBuilder text = new StringBuilder();
         int totalCalls = 0;
-        for (int step = 0; step < 8; step++) {
-            if (!actions.isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            AiClient.Turn turn = provider.complete(messages, tools);
-            if (!actions.isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            if (!turn.text.isEmpty()) {
-                if (text.length() > 0) text.append("\n\n");
-                text.append(turn.text);
-            }
+        int closedFailures = 0;
+        for (int step = 0; ; step++) {
+            AiClient.Turn turn = next(provider, messages, tools, actions);
+            append(text, turn.text, partial);
             if (turn.calls.length() == 0) {
                 messages.put(turn.assistant);
                 return text.toString();
             }
-            if (step == 7) throw new IOException("AI tool step limit reached before dispatch.");
-            totalCalls += turn.calls.length();
-            if (totalCalls > 12) throw new IOException("AI tool call limit reached.");
             // Validate the entire batch before performing any side effects.
             for (int i = 0; i < turn.calls.length(); i++) {
                 JSONObject call = turn.calls.getJSONObject(i);
                 if (!seen.add(call.getString("id"))) throw new IOException("Duplicate tool call ID.");
             }
+            totalCalls += turn.calls.length();
+            boolean limit = step >= MAX_STEPS - 1 || totalCalls > MAX_CALLS;
             messages.put(turn.assistant);
+            if (limit || closedFailures >= 2) {
+                JSONArray results = new JSONArray();
+                for (int i = 0; i < turn.calls.length(); i++) {
+                    addResult(format, messages, results, turn.calls.getJSONObject(i).getString("id"),
+                            "Not executed: no further tools are available for this request. "
+                                    + "Do not call tools. Summarize what was done and what remains.", true);
+                }
+                finishResults(format, messages, results);
+                AiClient.Turn last = next(provider, messages, tools, actions);
+                append(text, last.text, partial);
+                if (limit) {
+                    append(text, Tr.t("The tool limit for one request was reached; no further commands were run."), partial);
+                }
+                messages.put(last.calls.length() == 0 ? last.assistant : AiClient.message("assistant",
+                        text.length() == 0 ? "Stopped." : text.toString()));
+                return text.toString();
+            }
             JSONArray anthropicResults = new JSONArray();
             for (int i = 0; i < turn.calls.length(); i++) {
                 if (!actions.isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -95,8 +117,16 @@ final class AgentLoop {
                             } catch (ShellNotReady notReady) {
                                 result = notReady.getMessage();
                                 error = true;
+                            } catch (SessionClosed gone) {
+                                closedFailures++;
+                                result = gone.getMessage();
+                                error = true;
                             } catch (CommandNotSent rejected) {
                                 result = rejected.getMessage();
+                                error = true;
+                            } catch (CommandInterrupted unfinished) {
+                                if (unfinished.sessionClosed) closedFailures++;
+                                result = unfinished.getMessage();
                                 error = true;
                             } catch (Exception failure) {
                                 throw new ActionFailure();
@@ -109,17 +139,71 @@ final class AgentLoop {
                 }
                 if (result == null) { result = "Action declined."; error = true; }
                 if (result.length() > 40000) result = result.substring(0, 40000) + "\n[Output truncated]";
-                if ("anthropic".equals(format)) {
-                    anthropicResults.put(new JSONObject().put("type", "tool_result")
-                            .put("tool_use_id", call.getString("id")).put("content", result).put("is_error", error));
-                } else {
-                    messages.put(new JSONObject().put("role", "tool")
-                            .put("tool_call_id", call.getString("id")).put("content", result));
-                }
+                addResult(format, messages, anthropicResults, call.getString("id"), result, error);
             }
-            if ("anthropic".equals(format)) messages.put(new JSONObject().put("role", "user").put("content", anthropicResults));
+            finishResults(format, messages, anthropicResults);
         }
-        throw new IOException("AI tool step limit reached.");
+    }
+
+    private static AiClient.Turn next(Provider provider, JSONArray messages, JSONArray tools, Actions actions)
+            throws Exception {
+        if (!actions.isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        compact(messages, HISTORY_BYTES);
+        AiClient.Turn turn = provider.complete(messages, tools);
+        if (!actions.isActive() || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        return turn;
+    }
+
+    private static void append(StringBuilder text, String value, java.util.function.Consumer<String> partial) {
+        if (value.isEmpty()) return;
+        if (text.length() > 0) text.append("\n\n");
+        text.append(value);
+        partial.accept(text.toString());
+    }
+
+    private static void addResult(String format, JSONArray messages, JSONArray anthropicResults, String id,
+                                  String result, boolean error) throws JSONException {
+        if ("anthropic".equals(format)) {
+            anthropicResults.put(new JSONObject().put("type", "tool_result")
+                    .put("tool_use_id", id).put("content", result).put("is_error", error));
+        } else {
+            messages.put(new JSONObject().put("role", "tool").put("tool_call_id", id).put("content", result));
+        }
+    }
+
+    private static void finishResults(String format, JSONArray messages, JSONArray anthropicResults) throws JSONException {
+        if ("anthropic".equals(format)) messages.put(new JSONObject().put("role", "user").put("content", anthropicResults));
+    }
+
+    static int size(JSONArray messages) {
+        return messages.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+    }
+
+    static void compact(JSONArray messages, int limit) throws JSONException {
+        int size = size(messages);
+        if (size <= limit) return;
+        java.util.List<JSONObject> results = new java.util.ArrayList<>();
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject message = messages.getJSONObject(i);
+            if ("tool".equals(message.optString("role"))) results.add(message);
+            JSONArray blocks = message.optJSONArray("content");
+            for (int b = 0; blocks != null && b < blocks.length(); b++) {
+                JSONObject block = blocks.getJSONObject(b);
+                if ("tool_result".equals(block.optString("type"))) results.add(block);
+            }
+        }
+        for (int keep : new int[] {2000, 200}) {
+            for (int i = 0; i < results.size(); i++) {
+                if (keep == 2000 && i == results.size() - 1) continue;
+                String content = results.get(i).optString("content");
+                if (content.length() <= keep + TRIMMED.length()) continue;
+                String shorter = content.substring(0, keep) + TRIMMED;
+                size -= JSONObject.quote(content).getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                        - JSONObject.quote(shorter).getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+                results.get(i).put("content", shorter);
+                if (size <= limit) return;
+            }
+        }
     }
 
     /** Auto mode: prompt looks idle but the shell is not nonce-verified; one user confirmation is needed. */
@@ -134,8 +218,23 @@ final class AgentLoop {
                 + "Do not claim execution or repeatedly retry; explain the actual error."); }
     }
 
-    static final class CommandNotSent extends IOException {
+    static class CommandNotSent extends IOException {
         CommandNotSent(String reason) { super(reason + " Command was not sent."); }
+    }
+
+    static final class SessionClosed extends CommandNotSent {
+        SessionClosed() { super("The SSH session is closed. Do not call tools again; write your final answer."); }
+    }
+
+    static final class CommandInterrupted extends IOException {
+        final boolean sessionClosed;
+        CommandInterrupted(String reason, String output, boolean sessionClosed) {
+            super("ERROR: " + reason + " The command was sent to the terminal; it may have run, partly run, or still "
+                    + "be running. Do not assume success and do not repeat it without checking."
+                    + (sessionClosed ? " The SSH session is closed; do not call tools again." : "")
+                    + (output.isEmpty() ? "\nNo output was captured." : "\nPartial output:\n" + output));
+            this.sessionClosed = sessionClosed;
+        }
     }
 
     static final class ActionFailure extends IOException {

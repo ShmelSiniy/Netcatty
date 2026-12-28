@@ -276,7 +276,6 @@
   "Update Android System WebView to use the SSH terminal": "Обновите Android System WebView, чтобы использовать SSH-терминал",
   "Preparing terminal": "Подготовка терминала",
   "Session stopped": "Сеанс остановлен",
-  "Disconnected because terminal output exceeded the buffer": "Отключено: вывод терминала превысил буфер",
   "Loading server stats…": "Загрузка статистики сервера…",
   "Connected to %s": "Подключено к %s",
   "SSH error: %s": "Ошибка SSH: %s",
@@ -411,5 +410,10 @@
   "Open a host to start a terminal session.": "Откройте хост, чтобы начать сеанс терминала.",
   "Current": "Текущий",
   "Open": "Открыть",
-  "Open %s": "Открыть %s"
+  "Open %s": "Открыть %s",
+  "Command is running… %1$d:%2$02d": "Команда выполняется… %1$d:%2$02d",
+  "Command on %s did not finish normally:": "Команда на %s не завершилась нормально:",
+  "This terminal is not the one on screen now.": "Сейчас на экране открыт другой терминал.",
+  "The tool limit for one request was reached; no further commands were run.": "Достигнут лимит действий на один запрос; дальнейшие команды не выполнялись.",
+  "The response was cut off by the provider token limit.": "Ответ оборван из-за лимита токенов провайдера."
 }

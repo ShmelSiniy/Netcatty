@@ -85,6 +85,16 @@ final class PtyCommandCapture {
     }
 
     synchronized boolean isFinished() { return finished; }
+    synchronized boolean isStarted() { return started; }
+    synchronized String partial() {
+        if (!started) return "";
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] done = captured.toByteArray();
+        output.write(done, 0, done.length);
+        byte[] rest = pending.toByteArray();
+        output.write(rest, 0, Math.min(rest.length, Math.max(0, OUTPUT_LIMIT - done.length)));
+        return new String(output.toByteArray(), StandardCharsets.UTF_8) + (truncated ? "\n[Output truncated]" : "");
+    }
     synchronized String result() {
         if (!finished) throw new IllegalStateException("Command has not completed");
         byte[] output = captured.toByteArray();

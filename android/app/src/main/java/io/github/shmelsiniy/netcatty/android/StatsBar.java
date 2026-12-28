@@ -26,7 +26,7 @@ final class StatsBar extends LinearLayout {
     StatsBar(Context context) {
         super(context);
         setGravity(Gravity.CENTER_VERTICAL);
-        setPadding(dp(4), dp(4), dp(12), dp(4));
+        setPadding(dp(12), dp(4), dp(12), dp(4));
         note = text();
         addView(note);
         String[] names = {Tr.t("CPU"), Tr.t("Memory"), Tr.t("Disk"), Tr.t("File descriptors"),

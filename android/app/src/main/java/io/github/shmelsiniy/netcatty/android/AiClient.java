@@ -23,6 +23,9 @@ final class AiClient {
     private final String key;
     private final URL endpoint;
     private volatile HttpsURLConnection activeConnection;
+    private volatile int cancellations;
+    private static final int READ_TIMEOUT_MS = 5 * 60 * 1000;
+    private static final long[] RETRY_DELAYS_MS = {1000, 4000};
 
     AiClient(String baseUrl, String model, String key, String format, String reasoning) {
         if (!reasoning.matches("default|low|medium|high")) throw new IllegalArgumentException(Tr.t("Unsupported reasoning level."));
@@ -108,24 +111,53 @@ final class AiClient {
         if ("anthropic".equals(format)) {
             int budget = "low".equals(reasoning) ? 1024 : "medium".equals(reasoning) ? 2048
                     : "high".equals(reasoning) ? 4096 : 0;
-            payload.put("max_tokens", budget == 0 ? 4096 : budget + 4096);
+            payload.put("max_tokens", budget + 8192);
             if (budget != 0) payload.put("thinking", new JSONObject().put("type", "enabled").put("budget_tokens", budget));
         }
         else if (!"default".equals(reasoning)) payload.put("reasoning_effort", reasoning);
         return payload;
     }
 
+    interface Attempt<T> {
+        T run() throws IOException, JSONException;
+    }
+
+    static <T> T withRetry(Attempt<T> attempt, java.util.function.BooleanSupplier cancelled, long[] delays)
+            throws IOException, JSONException {
+        for (int tries = 0; ; tries++) {
+            try {
+                return attempt.run();
+            } catch (IOException failure) {
+                boolean retryable = !(failure instanceof ProviderError) || failure instanceof TransientError;
+                if (!retryable || tries >= delays.length || cancelled.getAsBoolean()) throw failure;
+                try {
+                    Thread.sleep(delays[tries]);
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                    throw failure;
+                }
+                if (cancelled.getAsBoolean()) throw failure;
+            }
+        }
+    }
+
     Turn complete(JSONArray messages, JSONArray tools) throws IOException, JSONException {
         JSONObject payload = buildPayload(messages, tools);
         byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
         if (body.length > 1024 * 1024) throw new ProviderError(Tr.t("Conversation is too large. Start a new chat."));
+        int cancelled = cancellations;
+        return withRetry(() -> exchange(body),
+                () -> cancelled != cancellations || Thread.currentThread().isInterrupted(), RETRY_DELAYS_MS);
+    }
+
+    private Turn exchange(byte[] body) throws IOException, JSONException {
         HttpsURLConnection connection = (HttpsURLConnection) endpoint.openConnection();
         activeConnection = connection;
         try {
             if (Thread.currentThread().isInterrupted()) throw new IOException(Tr.t("Request cancelled."));
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(15000);
-            connection.setReadTimeout(60000);
+            connection.setReadTimeout(READ_TIMEOUT_MS);
             connection.setUseCaches(false);
             connection.setRequestMethod("POST");
             connection.setDoOutput(true);
@@ -149,7 +181,9 @@ final class AiClient {
                     case 429: detail = Tr.t("Rate limit reached. Try again later."); break;
                     default: detail = Tr.t("Check the provider status and settings.");
                 }
-                throw new ProviderError(Tr.f("Provider returned HTTP %d.", status) + " " + detail);
+                String message = Tr.f("Provider returned HTTP %d.", status) + " " + detail;
+                if (status == 429 || status >= 500) throw new TransientError(message);
+                throw new ProviderError(message);
             }
             try (InputStream input = connection.getInputStream()) {
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -169,6 +203,7 @@ final class AiClient {
     }
 
     void cancel() {
+        cancellations++;
         HttpsURLConnection connection = activeConnection;
         if (connection != null) new Thread(connection::disconnect, "ai-http-cancel").start();
     }
@@ -213,6 +248,11 @@ final class AiClient {
                         .put("arguments", new JSONObject(function.getString("arguments"))));
             }
         }
+        if (calls.length() == 0 && ("anthropic".equals(format) ? "max_tokens" : "length").equals(finishReason)) {
+            String value = (text.length() == 0 ? "" : text + "\n\n")
+                    + "[" + Tr.t("The response was cut off by the provider token limit.") + "]";
+            return new Turn(message("assistant", value), value, calls);
+        }
         boolean toolStop = "anthropic".equals(format) ? "tool_use".equals(finishReason) : "tool_calls".equals(finishReason);
         if ((calls.length() > 0) != toolStop) throw new ProviderError(Tr.t("Incomplete or invalid tool response."));
         if (!toolStop && !("anthropic".equals(format)
@@ -231,7 +271,11 @@ final class AiClient {
         return new Turn(assistant, text.toString(), calls);
     }
 
-    static final class ProviderError extends IOException {
+    static class ProviderError extends IOException {
         ProviderError(String message) { super(message); }
+    }
+
+    static final class TransientError extends ProviderError {
+        TransientError(String message) { super(message); }
     }
 }

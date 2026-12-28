@@ -5,7 +5,7 @@ const update = process.argv.includes('--update');
 const root = new URL('./app/src/main/', import.meta.url);
 const javaRoot = new URL('java/io/github/shmelsiniy/netcatty/android/', root);
 const assetRoot = new URL('assets/terminal/', root);
-const dictionaryUrl = new URL('assets/i18n/ru.json', root);
+const dictionaries = ['ru.json', 'zh-CN.json'];
 const keys = new Map();
 const failures = [];
 
@@ -60,19 +60,6 @@ for (const name of readdirSync(assetRoot).filter((file) => file.endsWith('.js') 
   collect(name, readFileSync(new URL(name, assetRoot), 'utf8'), /(?<![\w.])tr\(/g, ["'", '"']);
 }
 
-let dictionary = {};
-try {
-  dictionary = JSON.parse(readFileSync(dictionaryUrl, 'utf8'));
-} catch (error) {
-  if (!update) failures.push(`ru.json: ${error.message}`);
-}
-
-if (update) {
-  for (const key of keys.keys()) dictionary[key] ??= '';
-  mkdirSync(new URL('./', dictionaryUrl), { recursive: true });
-  writeFileSync(dictionaryUrl, `${JSON.stringify(dictionary, null, 2)}\n`);
-}
-
 const specifiers = (value) => {
   let position = 0;
   return [...value.matchAll(/%(?:(\d+)\$)?[-#+0,(]*\d*(?:\.\d+)?([a-zA-Z%])/g)]
@@ -83,18 +70,40 @@ const specifiers = (value) => {
 };
 
 let empty = 0;
-for (const [key, name] of keys) {
-  if (!Object.hasOwn(dictionary, key)) failures.push(`${name}: missing from ru.json: ${JSON.stringify(key)}`);
-  else if (!dictionary[key]) {
-    empty++;
-    if (strict) failures.push(`${name}: empty translation: ${JSON.stringify(key)}`);
-  } else if (specifiers(key) !== specifiers(dictionary[key])) {
-    failures.push(`ru.json: format specifiers differ for ${JSON.stringify(key)}`);
+let unused = 0;
+for (const file of dictionaries) {
+  const url = new URL(`assets/i18n/${file}`, root);
+  let dictionary = {};
+  try {
+    dictionary = JSON.parse(readFileSync(url, 'utf8'));
+  } catch (error) {
+    if (!update || error.code !== 'ENOENT') {
+      failures.push(`${file}: ${error.message}`);
+      continue;
+    }
+  }
+
+  if (update) {
+    for (const key of keys.keys()) dictionary[key] ??= '';
+    mkdirSync(new URL('./', url), { recursive: true });
+    writeFileSync(url, `${JSON.stringify(dictionary, null, 2)}\n`);
+  }
+
+  for (const [key, name] of keys) {
+    if (!Object.hasOwn(dictionary, key)) failures.push(`${name}: missing from ${file}: ${JSON.stringify(key)}`);
+    else if (!dictionary[key]) {
+      empty++;
+      if (strict) failures.push(`${name}: empty translation in ${file}: ${JSON.stringify(key)}`);
+    } else if (specifiers(key) !== specifiers(dictionary[key])) {
+      failures.push(`${file}: format specifiers differ for ${JSON.stringify(key)}`);
+    }
+  }
+  for (const key of Object.keys(dictionary).filter((entry) => !keys.has(entry))) {
+    unused++;
+    console.warn(`unused key in ${file}: ${JSON.stringify(key)}`);
   }
 }
-const unused = Object.keys(dictionary).filter((key) => !keys.has(key));
 
 for (const failure of failures) console.error(failure);
-for (const key of unused) console.warn(`unused key: ${JSON.stringify(key)}`);
-console.log(`${keys.size} keys, ${empty} empty, ${unused.length} unused, ${failures.length} failures`);
+console.log(`${keys.size} keys, ${dictionaries.length} dictionaries, ${empty} empty, ${unused} unused, ${failures.length} failures`);
 process.exit(failures.length ? 1 : 0);

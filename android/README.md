@@ -1,7 +1,7 @@
 # Netcatty for Android
 
 A native Android SSH client that works with hosts, snippets and terminal
-settings from desktop Netcatty. This page describes version **0.9.4**. Get the APK from
+settings from desktop Netcatty. This page describes version **0.9.5**. Get the APK from
 [Releases](https://github.com/ShmelSiniy/Netcatty/releases) and install it over
 an earlier release to keep your data. The app is not on Google Play.
 
@@ -160,7 +160,7 @@ Auto needs no manual setup. The first command in each shell asks for one confirm
   specific theme. It applies to open terminals immediately.
 - **Terminal font size:** 8 to 32, 11 by default. The size synced from the
   desktop app is not used.
-- **Language:** English (default) or Russian.
+- **Language:** English (default), Russian or Simplified Chinese.
 
 Changing the app theme or language closes open terminals; the app asks first.
 

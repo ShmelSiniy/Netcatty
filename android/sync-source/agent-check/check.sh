@@ -11,8 +11,8 @@ fi
 build_dir="$(mktemp -d)"
 trap 'rm -rf "$build_dir"' EXIT
 javac -cp "$json_jar" -d "$build_dir" \
-    "$source_dir"/{Tr,ShellActivity,ServerStats,AiClient,AgentPolicy,AgentLoop,PtyReadiness,PtyPromptHeuristic,PtyCommandCapture,PtyDisplayFilter}.java \
+    "$source_dir"/{Tr,ShellActivity,ServerStats,AiClient,AgentPolicy,AgentLoop,PtyReadiness,PtyPromptHeuristic,PtyCommandCapture,PtyDisplayFilter,OutputRing,TerminalReplies}.java \
     "$checks"/*Check.java
-for check in AgentPolicyCheck AgentProtocolCheck PtyReadinessCheck PtyPromptHeuristicCheck PtyCommandCaptureCheck PtyDisplayFilterCheck ShellActivityCheck ServerStatsCheck; do
+for check in AgentPolicyCheck AgentProtocolCheck PtyReadinessCheck PtyPromptHeuristicCheck PtyCommandCaptureCheck PtyDisplayFilterCheck ShellActivityCheck ServerStatsCheck AgentLimitsCheck TerminalBufferCheck; do
     java -cp "$build_dir:$json_jar" "io.github.shmelsiniy.netcatty.android.$check"
 done

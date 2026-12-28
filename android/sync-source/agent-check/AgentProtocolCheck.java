@@ -36,10 +36,10 @@ public final class AgentProtocolCheck {
     public static void main(String[] args) throws Exception {
         JSONArray initial = new JSONArray().put(AiClient.message("user", "hello"));
         JSONObject anthropicDefault = new AiClient("https://example.com", "model", "", "anthropic", "default").buildPayload(initial, null);
-        check(!anthropicDefault.has("thinking") && anthropicDefault.getInt("max_tokens") == 4096);
+        check(!anthropicDefault.has("thinking") && anthropicDefault.getInt("max_tokens") == 8192);
         JSONObject anthropicHigh = new AiClient("https://example.com", "model", "", "anthropic", "high").buildPayload(initial, null);
         check(anthropicHigh.getJSONObject("thinking").getInt("budget_tokens") == 4096);
-        check(anthropicHigh.getInt("max_tokens") > 4096 && anthropicHigh.has("system"));
+        check(anthropicHigh.getInt("max_tokens") > 8192 && anthropicHigh.has("system"));
         JSONObject openaiLow = new AiClient("https://example.com", "model", "", "openai", "low").buildPayload(initial, null);
         check("low".equals(openaiLow.getString("reasoning_effort")));
         check("system".equals(openaiLow.getJSONArray("messages").getJSONObject(0).getString("role")));
@@ -72,8 +72,9 @@ public final class AgentProtocolCheck {
         catch (AiClient.ProviderError expected) { }
         JSONObject partial = new JSONObject().put("choices", new JSONArray().put(new JSONObject()
                 .put("finish_reason", "length").put("message", AiClient.message("assistant", "partial"))));
-        try { AiClient.parseTurn(partial, "openai"); throw new AssertionError(); }
-        catch (AiClient.ProviderError expected) { }
+        check(AiClient.parseTurn(partial, "openai").text.startsWith("partial\n\n["));
+        JSONObject cut = new JSONObject().put("stop_reason", "max_tokens").put("content", new JSONArray());
+        check(AiClient.parseTurn(cut, "anthropic").text.startsWith("["));
         JSONObject paused = new JSONObject().put("stop_reason", "pause_turn").put("content", new JSONArray());
         try { AiClient.parseTurn(paused, "anthropic"); throw new AssertionError(); }
         catch (AiClient.ProviderError expected) { }

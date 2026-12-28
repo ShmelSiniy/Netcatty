@@ -27,9 +27,10 @@ public final class PtyCommandCaptureCheck {
         check("echo hi\r\nls\r\n".equals(new String(shown, StandardCharsets.UTF_8)));
         // Bootstrap prints nothing; capture only sees the markers' frame.
         PtyCommandCapture capture = new PtyCommandCapture(marker);
+        check(!capture.isStarted() && capture.partial().isEmpty());
         send(capture, "echo before\r\n__NC_" + marker + "_S\r\n");
         send(capture, "hello мир\r\n__NC_" + marker + "_E:not-a-status\r\n");
-        check(!capture.isFinished());
+        check(!capture.isFinished() && capture.isStarted() && capture.partial().contains("hello"));
         send(capture, "__NC_" + marker + "_E:42\r\n");
         check(capture.isFinished());
         check(capture.result().contains("Exit status: 42"));
