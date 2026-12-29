@@ -7,6 +7,8 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.wifi.WifiManager;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -18,6 +20,7 @@ public final class SshForegroundService extends Service {
     private static boolean stopRequested;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
+    private ConnectivityManager.NetworkCallback networkCallback;
 
     static void start(Context context) {
         stopRequested = false;
@@ -37,6 +40,30 @@ public final class SshForegroundService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         Lang.init(this);
+        watchNetwork();
+    }
+
+    private void watchNetwork() {
+        ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+            private Network current;
+
+            @Override public void onAvailable(Network network) {
+                if (current != null && !current.equals(network)) {
+                    BackgroundTrace.recordNetworkChange(android.os.SystemClock.elapsedRealtime());
+                }
+                current = network;
+            }
+
+            @Override public void onLost(Network network) {
+                BackgroundTrace.recordNetworkChange(android.os.SystemClock.elapsedRealtime());
+            }
+        };
+        try {
+            getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(callback);
+            networkCallback = callback;
+        } catch (RuntimeException refused) {
+            networkCallback = null;
+        }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -72,6 +99,10 @@ public final class SshForegroundService extends Service {
 
     @Override public void onDestroy() {
         releaseLocks();
+        if (networkCallback != null) {
+            getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networkCallback);
+            networkCallback = null;
+        }
         super.onDestroy();
     }
 

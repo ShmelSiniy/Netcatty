@@ -37,6 +37,9 @@ final class TerminalDock extends LinearLayout {
         void closeSession(String id);
         void key(TerminalKeys.Key key);
         void ai();
+        void files();
+        void openFiles(String id);
+        void closeFiles(String id);
         void aiLayout();
         void snippets();
         void paste();
@@ -49,10 +52,12 @@ final class TerminalDock extends LinearLayout {
     static final class Session {
         final String id;
         final String title;
+        final boolean files;
 
-        Session(String id, String title) {
+        Session(String id, String title, boolean files) {
             this.id = id;
             this.title = title;
+            this.files = files;
         }
     }
 
@@ -64,6 +69,7 @@ final class TerminalDock extends LinearLayout {
     private static final String KEYS = "keys";
     private static final String ACTION_AI = "ai";
     private static final String ACTION_SPLIT = "split";
+    private static final String ACTION_FILES = "files";
     private static final int REPEAT_DELAY = 400;
     private static final int REPEAT_INTERVAL = 60;
 
@@ -72,6 +78,9 @@ final class TerminalDock extends LinearLayout {
     private String activeId;
     private String renderedSessions;
     private boolean aiVisible;
+    private boolean filesShown;
+    private boolean filesFront;
+    private boolean activeFiles;
     private boolean split;
     private boolean canSplit;
     private boolean ctrl;
@@ -122,16 +131,17 @@ final class TerminalDock extends LinearLayout {
         return blend(background, foreground, 0.70f);
     }
 
-    void setSessions(List<Session> next, String active) {
-        StringBuilder signature = new StringBuilder().append(active);
+    void setSessions(List<Session> next, String active, boolean front) {
+        StringBuilder signature = new StringBuilder().append(active).append(front);
         for (Session item : next) {
-            signature.append('\n').append(item.id).append('\t').append(item.title);
+            signature.append('\n').append(item.id).append('\t').append(item.title).append(item.files);
         }
         if (signature.toString().equals(renderedSessions)) return;
         renderedSessions = signature.toString();
         sessions.clear();
         sessions.addAll(next);
         activeId = active;
+        activeFiles = front;
         Set<String> ids = new HashSet<>();
         for (Session item : next) ids.add(item.id);
         busy.retainAll(ids);
@@ -194,6 +204,15 @@ final class TerminalDock extends LinearLayout {
         refreshState();
     }
 
+    void setFiles(boolean shown, boolean front) {
+        if (filesShown == shown && filesFront == front) return;
+        filesShown = shown;
+        filesFront = front;
+        if (front) panelOpen = false;
+        updatePanelVisibility();
+        refreshState();
+    }
+
     void setModifiers(boolean ctrl, boolean alt) {
         if (this.ctrl == ctrl && this.alt == alt) return;
         this.ctrl = ctrl;
@@ -243,8 +262,9 @@ final class TerminalDock extends LinearLayout {
     }
 
     private void updatePanelVisibility() {
-        stripScroll.setVisibility(panelOpen ? GONE : VISIBLE);
+        stripScroll.setVisibility(panelOpen || filesFront ? GONE : VISIBLE);
         panel.setVisibility(panelOpen ? VISIBLE : GONE);
+        toggle.setVisibility(filesFront ? GONE : VISIBLE);
         toggle.setImageResource(panelOpen ? R.drawable.dock_keyboard : R.drawable.dock_grid);
         toggle.setContentDescription(panelOpen ? Tr.t("Show keyboard") : Tr.t("Show key panel"));
     }
@@ -300,7 +320,7 @@ final class TerminalDock extends LinearLayout {
         boolean single = sessions.size() == 1;
         View current = null;
         for (Session item : sessions) {
-            boolean active = item.id.equals(activeId);
+            boolean active = item.id.equals(activeId) && item.files == activeFiles;
             int color = active ? accent : textColor(background, foreground);
             LinearLayout pill = new LinearLayout(getContext());
             pill.setGravity(Gravity.CENTER_VERTICAL);
@@ -309,13 +329,19 @@ final class TerminalDock extends LinearLayout {
                     : blend(background, foreground, 0.12f), 10));
             pill.setSelected(active);
             pill.setClickable(true);
-            pill.setOnClickListener(view -> listener.openSession(item.id));
+            pill.setOnClickListener(view -> {
+                if (item.files) listener.openFiles(item.id);
+                else listener.openSession(item.id);
+            });
+            if (item.files) pill.setContentDescription(Tr.f("Files of %s", item.title));
             ImageView server = new ImageView(getContext());
-            server.setImageResource(R.drawable.dock_server);
+            server.setImageResource(item.files ? R.drawable.files_tab : R.drawable.dock_server);
             server.setImageTintList(ColorStateList.valueOf(color));
             pill.addView(server, new LayoutParams(dp(18), dp(18)));
-            serverIcons.put(item.id, server);
-            if (pulse != null && busy.contains(item.id)) server.setAlpha((float) pulse.getAnimatedValue());
+            if (!item.files) {
+                serverIcons.put(item.id, server);
+                if (pulse != null && busy.contains(item.id)) server.setAlpha((float) pulse.getAnimatedValue());
+            }
             TextView title = new TextView(getContext());
             title.setText(item.title);
             title.setTextColor(color);
@@ -326,8 +352,12 @@ final class TerminalDock extends LinearLayout {
             title.setPadding(dp(8), 0, dp(4), 0);
             pill.addView(title, single ? new LayoutParams(0, -2, 1) : new LayoutParams(-2, -2));
             if (active) {
-                ImageButton close = icon(R.drawable.dock_close, Tr.f("Close %s", item.title),
-                        () -> listener.closeSession(item.id));
+                ImageButton close = icon(R.drawable.dock_close,
+                        item.files ? Tr.f("Close files of %s", item.title) : Tr.f("Close %s", item.title),
+                        () -> {
+                            if (item.files) listener.closeFiles(item.id);
+                            else listener.closeSession(item.id);
+                        });
                 close.setImageTintList(ColorStateList.valueOf(color));
                 pill.addView(close, new LayoutParams(dp(36), dp(38)));
                 current = pill;
@@ -351,6 +381,7 @@ final class TerminalDock extends LinearLayout {
     private void renderStrip() {
         strip.removeAllViews();
         addStripIcon(R.drawable.dock_ai, Tr.t("AI"), ACTION_AI, listener::ai);
+        addStripIcon(R.drawable.files_tab, Tr.t("Files"), ACTION_FILES, listener::files);
         addStripIcon(R.drawable.dock_snippet, Tr.t("Snippets"), null, listener::snippets);
         addStripIcon(R.drawable.dock_paste, Tr.t("Paste"), null, listener::paste);
         Set<String> selected = selectedIds();
@@ -383,7 +414,11 @@ final class TerminalDock extends LinearLayout {
         actions.addView(panelIcon(R.drawable.dock_snippet, Tr.t("Snippets"), null, listener::snippets), cell(1, 1));
         actions.addView(panelIcon(R.drawable.dock_paste, Tr.t("Paste"), null, listener::paste), cell(1, 2));
         actions.addView(panelIcon(R.drawable.dock_split, Tr.t("Split"), ACTION_SPLIT, listener::split), cell(1, 3));
-        addPanelRow(content, customizeView(), actions);
+        LinearLayout tools = block();
+        tools.addView(panelIcon(R.drawable.files_tab, Tr.t("Files"), ACTION_FILES, listener::files),
+                new LayoutParams(dp(44), dp(40)));
+        tools.addView(customizeView(), cell(1, 1));
+        addPanelRow(content, tools, actions);
 
         contextRow = new LinearLayout(getContext());
         aiLayout = textButton(Tr.t("AI layout"), listener::aiLayout);
@@ -587,7 +622,8 @@ final class TerminalDock extends LinearLayout {
 
     private void style(View view, boolean filled) {
         Object tag = view.getTag();
-        boolean active = ACTION_AI.equals(tag) && aiVisible || ACTION_SPLIT.equals(tag) && split;
+        boolean active = ACTION_AI.equals(tag) && aiVisible || ACTION_SPLIT.equals(tag) && split
+                || ACTION_FILES.equals(tag) && filesShown;
         if (tag instanceof TerminalKeys.Key) {
             TerminalKeys.Key key = (TerminalKeys.Key) tag;
             if (key.kind == TerminalKeys.Kind.MODIFIER) active = "ctrl".equals(key.value) ? ctrl : alt;

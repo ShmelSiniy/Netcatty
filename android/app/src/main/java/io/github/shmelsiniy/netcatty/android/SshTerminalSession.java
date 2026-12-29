@@ -1,5 +1,6 @@
 package io.github.shmelsiniy.netcatty.android;
 
+import com.jcraft.jsch.ChannelSftp;
 import com.jcraft.jsch.ChannelShell;
 import com.jcraft.jsch.ChannelExec;
 import com.jcraft.jsch.HostKey;
@@ -58,6 +59,8 @@ public final class SshTerminalSession implements AutoCloseable {
     private volatile boolean lostInBackground;
     private volatile long connectPatienceMs;
     private java.util.concurrent.ScheduledFuture<?> aliveRestore;
+    private java.util.concurrent.ScheduledFuture<?> backgroundTick;
+    private final BackgroundTrace trace = new BackgroundTrace();
     private static final Object PIN_LOCK = new Object();
     private final File knownHosts;
     private final Listener listener;
@@ -117,6 +120,25 @@ public final class SshTerminalSession implements AutoCloseable {
 
     void setConnectPatience(long millis) { connectPatienceMs = millis; }
 
+    BackgroundTrace trace() { return trace; }
+
+    ChannelSftp openSftp() throws IOException, com.jcraft.jsch.JSchException {
+        Session active = session;
+        if (closed.get() || shell == null || active == null || !active.isConnected()) {
+            throw new IOException("Not connected");
+        }
+        ChannelSftp channel = (ChannelSftp) active.openChannel("sftp");
+        boolean opened = false;
+        try {
+            channel.connect(TIMEOUT_MS);
+            opened = !closed.get();
+        } finally {
+            if (!opened) channel.disconnect();
+        }
+        if (!opened) throw new IOException("Not connected");
+        return channel;
+    }
+
     Loss loss() {
         IOException failure = socketFailure;
         if (failure != null) {
@@ -135,6 +157,7 @@ public final class SshTerminalSession implements AutoCloseable {
         unverified = !value;
         if (aliveRestore != null) aliveRestore.cancel(false);
         aliveRestore = null;
+        traceBackground(value);
         Session active = session;
         if (active == null || closed.get()) return;
         if (value) {
@@ -149,6 +172,23 @@ public final class SshTerminalSession implements AutoCloseable {
         try {
             aliveRestore = displayTimer.schedule(this::restoreAliveCount, ALIVE_GRACE_MS,
                     java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) { }
+    }
+
+    private void traceBackground(boolean entered) {
+        if (backgroundTick != null) backgroundTick.cancel(false);
+        backgroundTick = null;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!entered) {
+            trace.leave(now);
+            return;
+        }
+        if (closed.get()) return;
+        trace.enter(now);
+        try {
+            backgroundTick = displayTimer.scheduleWithFixedDelay(
+                    () -> trace.tick(android.os.SystemClock.elapsedRealtime()),
+                    BackgroundTrace.TICK_MS, BackgroundTrace.TICK_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException ignored) { }
     }
 
@@ -172,6 +212,7 @@ public final class SshTerminalSession implements AutoCloseable {
     private void socketClosed(IOException failure) {
         if (closed.get() || socketEnded || socketFailure != null) return;
         lostInBackground = background || unverified;
+        if (lostInBackground) trace.lost(android.os.SystemClock.elapsedRealtime());
         if (failure == null) socketEnded = true;
         else socketFailure = failure;
     }
@@ -290,6 +331,7 @@ public final class SshTerminalSession implements AutoCloseable {
         } finally {
             Arrays.fill(secret, (byte) 0);
             if (!socketEnded && socketFailure == null) lostInBackground = background || unverified;
+            if (lostInBackground) trace.lost(android.os.SystemClock.elapsedRealtime());
             closed.set(true);
             synchronized (ptyStateLock) {
                 activity.closed();

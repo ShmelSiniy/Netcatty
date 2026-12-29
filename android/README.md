@@ -1,7 +1,7 @@
 # Netcatty for Android
 
 A native Android SSH client that works with hosts, snippets and terminal
-settings from desktop Netcatty. This page describes version **0.9.6**. Get the APK from
+settings from desktop Netcatty. This page describes version **0.10.0**. Get the APK from
 [Releases](https://github.com/ShmelSiniy/Netcatty/releases) and install it over
 an earlier release to keep your data. The app is not on Google Play.
 
@@ -53,7 +53,21 @@ kept for the current app session. Sync the PC first, then download on Android
 using the same sync passphrase. Google Drive is hidden in this branch.
 These imports include direct SSH profiles, plain-text snippets, and supported terminal settings. The Android app
 does not sync running terminals, execute desktop scripts, download saved
-passwords or private keys, or provide desktop features such as SFTP and plugins.
+passwords or private keys, or provide desktop features such as plugins.
+
+## Files over SFTP
+
+Tap the folder icon in the dock of a connected terminal. On tablets the files
+open in a side panel next to the terminal, on phones in a separate tab. SFTP runs
+inside the SSH connection that is already open and verified, so nothing is asked
+again; the server must have its SFTP subsystem enabled.
+
+You can upload files, download files and folders, create folders, rename and
+delete. Long-press an entry to select several. Android's own file picker chooses
+the local files, so the app needs no storage permission. Transfers continue in
+the background while the connection lasts. An upload is written under a temporary
+name and renamed when it is complete; if the connection drops midway, a hidden
+`.netcatty-*.part` file may stay on the server.
 
 ## Keychain and workspaces
 

@@ -42,10 +42,12 @@ import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -81,11 +83,17 @@ public final class MainActivity extends Activity {
     private boolean keyboardVisible;
     private int keyboardHeight;
     private static final Map<String, Connection> sessions = new LinkedHashMap<>();
+    private static final Set<SshTerminalSession> closing = new HashSet<>();
     private static final int MAX_SESSIONS = 4;
     private static volatile Connection activeSession;
     private static Connection lastSession;
     private static boolean split;
     private static Connection splitPartner;
+    private static boolean filesFront;
+    private static Boolean filesWereBeside;
+    private static float filesWeight = 0.42f;
+    private SftpPanel filesPanel;
+    private View filesDivider;
     private boolean restarting;
     private SshKeychain keychain;
     private AiPanel aiPanel;
@@ -317,6 +325,36 @@ public final class MainActivity extends Activity {
                 default: return false;
             }
         });
+        filesDivider = new View(this);
+        filesDivider.setBackgroundColor(VaultStyle.divider(this));
+        filesDivider.setContentDescription(Tr.t("Drag to resize files"));
+        filesDivider.setVisibility(View.GONE);
+        terminalStack.addView(filesDivider, new LinearLayout.LayoutParams(dp(12), -1));
+        filesDivider.setOnTouchListener((view, event) -> {
+            switch (event.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN: return true;
+                case android.view.MotionEvent.ACTION_MOVE:
+                    int[] location = new int[2];
+                    terminalStack.getLocationOnScreen(location);
+                    int extent = terminalStack.getWidth() - view.getWidth();
+                    if (extent > 0) {
+                        filesWeight = Math.max(0.25f, Math.min(0.7f, 1f - (event.getRawX() - location[0]) / extent));
+                        updateAiSplit();
+                    }
+                    return true;
+                case android.view.MotionEvent.ACTION_UP: view.performClick(); return true;
+                case android.view.MotionEvent.ACTION_CANCEL: return true;
+                default: return false;
+            }
+        });
+        filesPanel = new SftpPanel(this, new SftpPanel.Host() {
+            @Override public void pick(SftpClient.Pick pick) { pickFiles(pick); }
+            @Override public void closeFiles() {
+                if (activeSession != null) MainActivity.this.closeFiles(activeSession);
+            }
+        });
+        filesPanel.setVisibility(View.GONE);
+        terminalStack.addView(filesPanel, new LinearLayout.LayoutParams(0, -1, filesWeight));
         keychain = new SshKeychain(this);
         hostSecrets = new HostSecretStore(this);
         aiPanel = new AiPanel(this, this::insertAgentCommand, new AiPanel.TerminalContext() {
@@ -420,7 +458,7 @@ public final class MainActivity extends Activity {
             @Override public void onOpen(String id) { showSession(sessions.get(id)); }
             @Override public void onClose(String id) {
                 Connection item = sessions.get(id);
-                if (item != null) closeSession(item);
+                if (item != null) requestClose(item);
             }
             @Override public void onOpenHosts() {
                 page = Page.HOSTS;
@@ -456,6 +494,7 @@ public final class MainActivity extends Activity {
             s3Panel.restoreValues(sync.s3);
         }
         renderWorkspace();
+        adaptFiles();
         updateSessionViews();
         setContentView(root);
         adoptSessions();
@@ -575,7 +614,131 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (keychain.onActivityResult(requestCode, resultCode, data)) return;
+        if (requestCode >= SftpClient.PICK_UPLOAD && requestCode <= SftpClient.PICK_TREE) {
+            filesPicked(requestCode, resultCode, data);
+            return;
+        }
         super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    private boolean filesBeside() {
+        return wideWorkspace() && getResources().getConfiguration().smallestScreenWidthDp >= 600;
+    }
+
+    private void adaptFiles() {
+        boolean beside = filesBeside();
+        if (filesWereBeside != null && filesWereBeside != beside) {
+            Connection item = activeSession;
+            filesFront = !beside && item != null && item.filesOpen && !aiOpen;
+        }
+        filesWereBeside = beside;
+    }
+
+    private void toggleFiles() {
+        Connection item = activeSession;
+        if (item == null) return;
+        boolean beside = filesBeside();
+        if (beside && item.filesOpen && !aiOpen) {
+            closeFiles(item);
+            return;
+        }
+        if (aiOpen) {
+            aiOpen = false;
+            detach(aiPanel.getView());
+            renderWorkspace();
+        }
+        item.filesOpen = true;
+        if (item.files == null) item.files = new SftpClient(app);
+        if (item.shellConnected && !item.ended) item.files.connect(item.session);
+        filesFront = !beside;
+        dock.closePanel();
+        hideKeyboard();
+        updateSessionViews();
+    }
+
+    private void showFiles(Connection item) {
+        if (item == null || !item.filesOpen) return;
+        if (aiOpen) {
+            aiOpen = false;
+            detach(aiPanel.getView());
+            renderWorkspace();
+        }
+        showSession(item, false);
+        filesFront = !filesBeside();
+        dock.closePanel();
+        hideKeyboard();
+        updateSessionViews();
+    }
+
+    private void closeFiles(Connection item) {
+        item.filesOpen = false;
+        if (activeSession == item) filesFront = false;
+        updateSessionViews();
+    }
+
+    private void pickFiles(SftpClient.Pick pick) {
+        Intent intent;
+        if (pick.code == SftpClient.PICK_UPLOAD) {
+            intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        } else if (pick.code == SftpClient.PICK_SAVE) {
+            String name = pick.retry != null ? pick.retry.name : pick.items.get(0).name;
+            intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, SftpPaths.localName(name));
+        } else {
+            intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        }
+        SftpClient.pending = pick;
+        try {
+            startActivityForResult(intent, pick.code);
+        } catch (android.content.ActivityNotFoundException unavailable) {
+            SftpClient.pending = null;
+            pick.client.notice = Tr.t("No file picker is available.");
+            if (pick.client.listener != null) pick.client.listener.run();
+        }
+    }
+
+    private boolean pickedDocument(android.net.Uri uri) {
+        return uri != null && "content".equals(uri.getScheme()) && uri.getAuthority() != null
+                && !uri.getAuthority().startsWith(getPackageName());
+    }
+
+    private void filesPicked(int requestCode, int resultCode, Intent data) {
+        SftpClient.Pick pick = SftpClient.pending;
+        SftpClient.pending = null;
+        if (resultCode != RESULT_OK || data == null) return;
+        android.net.Uri chosen = data.getData();
+        boolean owned = false;
+        for (Connection item : sessions.values()) {
+            if (pick != null && item.files == pick.client) owned = true;
+        }
+        if (!owned || pick.code != requestCode) {
+            if (requestCode == SftpClient.PICK_SAVE && pickedDocument(chosen)) {
+                android.content.ContentResolver resolver = app.getContentResolver();
+                new Thread(() -> SftpClient.removeIfEmpty(resolver, chosen), "sftp-discard").start();
+            }
+            return;
+        }
+        if (requestCode == SftpClient.PICK_UPLOAD) {
+            List<android.net.Uri> sources = new ArrayList<>();
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    if (clip.getItemAt(i).getUri() != null) sources.add(clip.getItemAt(i).getUri());
+                }
+            } else if (chosen != null) {
+                sources.add(chosen);
+            }
+            pick.client.upload(sources, pick.directory);
+        } else if (!pickedDocument(chosen)) {
+            return;
+        } else if (requestCode == SftpClient.PICK_TREE) {
+            pick.client.downloadTree(pick.directory, pick.items, chosen);
+        } else if (pick.retry != null) {
+            pick.client.retryInto(pick.retry, chosen);
+        } else {
+            pick.client.download(pick.directory, pick.items.get(0), chosen);
+        }
     }
 
     private EditText field(LinearLayout form, String name, int type) {
@@ -698,6 +861,7 @@ public final class MainActivity extends Activity {
             orientation = configuration.orientation;
             aiSideBySide = orientation == Configuration.ORIENTATION_LANDSCAPE;
         }
+        adaptFiles();
         if (rescaled || wideWorkspace() != wideLayoutOnScreen) {
             boolean typed = aiPanel.promptFocused();
             boolean keyboard = keyboardVisible;
@@ -837,12 +1001,39 @@ public final class MainActivity extends Activity {
                 : Tr.t("Battery optimization exemption: not allowed"));
     }
 
+    @android.annotation.SuppressLint("BatteryLife")
     private void openBatterySettings() {
-        Intent[] screens = {
-                new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
-                new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        android.net.Uri.fromParts("package", getPackageName(), null)),
-                new Intent(android.provider.Settings.ACTION_SETTINGS)};
+        android.net.Uri self = android.net.Uri.fromParts("package", getPackageName(), null);
+        List<Intent> screens = new ArrayList<>();
+        if (!getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) {
+            screens.add(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, self));
+        }
+        screens.add(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        screens.add(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, self));
+        screens.add(new Intent(android.provider.Settings.ACTION_SETTINGS));
+        openSystemScreen(screens);
+    }
+
+    private static boolean huaweiDevice() {
+        return "huawei".equalsIgnoreCase(android.os.Build.MANUFACTURER)
+                || "honor".equalsIgnoreCase(android.os.Build.MANUFACTURER);
+    }
+
+    private void openHuaweiLaunchSettings() {
+        String[] components = {
+                "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+                "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity",
+                "com.huawei.systemmanager.optimize.process.ProtectActivity"};
+        List<Intent> screens = new ArrayList<>();
+        for (String component : components) {
+            screens.add(new Intent().setClassName("com.huawei.systemmanager", component));
+        }
+        screens.add(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.fromParts("package", getPackageName(), null)));
+        openSystemScreen(screens);
+    }
+
+    private void openSystemScreen(List<Intent> screens) {
         for (Intent screen : screens) {
             try {
                 startActivity(screen);
@@ -871,6 +1062,7 @@ public final class MainActivity extends Activity {
     }
 
     private void detachSessions() {
+        filesPanel.unbind();
         for (Connection item : sessions.values()) item.detach();
         host = null;
     }
@@ -995,6 +1187,12 @@ public final class MainActivity extends Activity {
                     + "battery restrictions. Some devices, such as Huawei, also need background activity "
                     + "allowed in their app launch settings."), 13));
             content.addView(button(Tr.t("Open battery settings"), this::openBatterySettings));
+            if (huaweiDevice()) {
+                content.addView(label(Tr.t("Huawei app launch permission and the Android battery optimization "
+                        + "exemption are separate settings: both are needed, and the tablet's Wi-Fi must stay on "
+                        + "during sleep."), 13));
+                content.addView(button(Tr.t("Open Huawei app launch settings"), this::openHuaweiLaunchSettings));
+            }
             showBatteryState();
             content.addView(button(Tr.t("Check for updates"), () -> updater.check(true)));
             content.addView(button(Tr.t("About"), this::showAbout));
@@ -1539,7 +1737,14 @@ public final class MainActivity extends Activity {
 
     private void replaceSession(Connection old, Connection next) {
         boolean active = activeSession == old;
+        boolean front = active && filesFront;
         if (active) aiPanel.onTerminalChanged(null);
+        if (old.files != null) {
+            old.files.disconnected();
+            next.files = old.files;
+            next.filesOpen = old.filesOpen;
+            old.files = null;
+        }
         startSshService();
         List<Connection> order = new ArrayList<>(sessions.values());
         sessions.clear();
@@ -1561,6 +1766,11 @@ public final class MainActivity extends Activity {
         showTerminal(next, index);
         if (active) showSession(next);
         else updateSessionViews();
+        if (front) {
+            filesFront = true;
+            updateSessionViews();
+            hideKeyboard();
+        }
     }
 
     private void forgetCredentials(Profile profile) {
@@ -1850,7 +2060,7 @@ public final class MainActivity extends Activity {
         card.addView(detail, new LinearLayout.LayoutParams(-1, -2));
 
         VaultDialog.Buttons actions = new VaultDialog.Buttons(this);
-        actions.add(VaultStyle.button(this, Tr.t("Close"), () -> closeSession(item), false));
+        actions.add(VaultStyle.button(this, Tr.t("Close"), () -> requestClose(item), false));
         actions.add(VaultStyle.button(this, Tr.t("Start over"), () -> restartSession(item), true));
         card.addView(actions, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1890,7 +2100,7 @@ public final class MainActivity extends Activity {
         close.setBackgroundColor(0);
         close.setPadding(0, 0, 0, 0);
         close.setContentDescription(Tr.f("Close %s", item.title()));
-        close.setOnClickListener(view -> closeSession(item));
+        close.setOnClickListener(view -> requestClose(item));
         strip.addView(close, new LinearLayout.LayoutParams(dp(40), dp(32)));
         item.titleName = name;
         item.titleClose = close;
@@ -1924,10 +2134,16 @@ public final class MainActivity extends Activity {
             @Override public void openSession(String id) { showSession(sessions.get(id)); }
             @Override public void closeSession(String id) {
                 Connection item = sessions.get(id);
-                if (item != null) MainActivity.this.closeSession(item);
+                if (item != null) requestClose(item);
             }
             @Override public void key(TerminalKeys.Key key) { sendKey(key); }
             @Override public void ai() { toggleTerminalAi(); }
+            @Override public void files() { toggleFiles(); }
+            @Override public void openFiles(String id) { showFiles(sessions.get(id)); }
+            @Override public void closeFiles(String id) {
+                Connection item = sessions.get(id);
+                if (item != null) MainActivity.this.closeFiles(item);
+            }
             @Override public void aiLayout() {
                 aiSideBySide = !aiSideBySide;
                 updateAiSplit();
@@ -2044,6 +2260,7 @@ public final class MainActivity extends Activity {
             splitPartner = activeSession;
             split = splitPartner != null;
         }
+        filesFront = false;
         aiPanel.onTerminalChanged(item.id);
         activeSession = item;
         aiPanel.setTerminalTitle(item.title());
@@ -2100,6 +2317,10 @@ public final class MainActivity extends Activity {
     private void toggleTerminalAi() {
         aiOpen = !aiOpen;
         if (aiOpen) {
+            filesFront = false;
+            if (filesBeside()) {
+                for (Connection item : sessions.values()) item.filesOpen = false;
+            }
             detach(aiPanel.getView());
             terminalAi.addView(aiPanel.getView(), new LinearLayout.LayoutParams(-1, -1));
             aiPanel.showChat();
@@ -2107,12 +2328,17 @@ public final class MainActivity extends Activity {
             detach(aiPanel.getView());
             renderWorkspace();
         }
-        updateAiSplit();
+        updateSessionViews();
     }
 
     private void updateAiSplit() {
-        boolean visible = aiOpen && activeSession != null;
-        terminalStack.setOrientation(aiSideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        Connection active = activeSession;
+        boolean beside = filesBeside();
+        boolean tab = active != null && !beside && filesFront && active.filesOpen;
+        boolean files = active != null && beside && active.filesOpen && !aiOpen;
+        boolean visible = aiOpen && active != null && !tab;
+        terminalStack.setOrientation(files || (!tab && aiSideBySide)
+                ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         terminalAi.setVisibility(visible ? View.VISIBLE : View.GONE);
         aiDivider.setVisibility(visible ? View.VISIBLE : View.GONE);
         boolean collapsed = visible && aiTyping;
@@ -2122,10 +2348,17 @@ public final class MainActivity extends Activity {
                 : new LinearLayout.LayoutParams(-1, 0, aiShare));
         aiDivider.setLayoutParams(aiSideBySide ? new LinearLayout.LayoutParams(handle, -1)
                 : new LinearLayout.LayoutParams(-1, handle));
-        float weight = collapsed ? 0f : visible ? 1f - aiWeight : 1f;
-        terminalView.setLayoutParams(aiSideBySide ? new LinearLayout.LayoutParams(0, -1, weight)
-                : new LinearLayout.LayoutParams(-1, 0, weight));
+        float weight = collapsed ? 0f : visible ? 1f - aiWeight : files ? 1f - filesWeight : 1f;
+        terminalView.setLayoutParams(files || (visible && aiSideBySide)
+                ? new LinearLayout.LayoutParams(0, -1, weight) : new LinearLayout.LayoutParams(-1, 0, weight));
+        terminalView.setVisibility(tab ? View.GONE : View.VISIBLE);
+        filesDivider.setVisibility(files ? View.VISIBLE : View.GONE);
+        filesPanel.setVisibility(files || tab ? View.VISIBLE : View.GONE);
+        filesPanel.setLayoutParams(tab ? new LinearLayout.LayoutParams(-1, 0, 1)
+                : new LinearLayout.LayoutParams(0, -1, filesWeight));
         dock.setState(visible, split, sessions.size() > 1);
+        dock.setFiles(files || tab, tab);
+        filesPanel.bind(files || tab ? active.files : null, active == null ? null : active.title(), files);
     }
 
     private void renderDock() {
@@ -2135,10 +2368,12 @@ public final class MainActivity extends Activity {
         dock.setPalette(active.paletteBackground, active.paletteForeground, active.paletteAccent);
         dock.setModifiers(active.ctrl, active.alt);
         List<TerminalDock.Session> items = new ArrayList<>();
+        boolean beside = filesBeside();
         for (Connection item : sessions.values()) {
-            items.add(new TerminalDock.Session(item.id, item.title()));
+            items.add(new TerminalDock.Session(item.id, item.title(), false));
+            if (item.filesOpen && !beside) items.add(new TerminalDock.Session(item.id, item.title(), true));
         }
-        dock.setSessions(items, active.id);
+        dock.setSessions(items, active.id, filesFront);
         for (Connection item : sessions.values()) dock.setBusy(item.id, item.busy);
     }
 
@@ -2163,6 +2398,7 @@ public final class MainActivity extends Activity {
             split = false;
             splitPartner = null;
         }
+        if (filesFront && (!showing || !activeSession.filesOpen || filesBeside())) filesFront = false;
         dock.setVisibility(showing && !aiTyping ? View.VISIBLE : View.GONE);
         if (!showing) dock.closePanel();
         workspace.setVisibility(showing ? View.GONE : View.VISIBLE);
@@ -2201,7 +2437,7 @@ public final class MainActivity extends Activity {
     }
 
     private void focusTerminal(Connection item) {
-        if (!item.ownsWeb() || item.ended) return;
+        if (!item.ownsWeb() || item.ended || (filesFront && item == activeSession)) return;
         item.web.requestFocus();
         item.web.evaluateJavascript("window.netcattyFocus()", ignored -> {
             if (activeSession != item || !item.ownsWeb() || item.ended) return;
@@ -2216,6 +2452,23 @@ public final class MainActivity extends Activity {
         keyboard.hideSoftInputFromWindow(root.getWindowToken(), 0);
     }
 
+    private void requestClose(Connection item) {
+        if (item.files == null || !item.files.transferring()) {
+            closeSession(item);
+            return;
+        }
+        String id = item.id;
+        new VaultDialog.Builder(this)
+                .setMessage(Tr.t("Transfers are still running. Closing the terminal stops them."))
+                .setNegativeButton(Tr.t("Cancel"), null)
+                .setPositiveButton(Tr.t("Close anyway"), (dialog, choice) -> {
+                    Connection current = sessions.get(id);
+                    if (current != null) closeSession(current);
+                })
+                .setDestructive(android.content.DialogInterface.BUTTON_POSITIVE)
+                .show();
+    }
+
     private void closeSession(Connection item) {
         if (activeSession == item) aiPanel.onTerminalChanged(null);
         if (lastSession == item) lastSession = null;
@@ -2223,7 +2476,8 @@ public final class MainActivity extends Activity {
         item.password = null;
         item.ended = true;
         item.needsWeb = false;
-        item.session.close();
+        endSession(item.session, item.files);
+        if (activeSession == item) filesFront = false;
         item.dismissTrust();
         item.dismissRestart();
         if (item.view != null) terminalView.removeView(item.view);
@@ -2249,7 +2503,21 @@ public final class MainActivity extends Activity {
         SshForegroundService.start(this);
     }
 
+    private static void endSession(SshTerminalSession session, SftpClient files) {
+        if (files == null) {
+            session.close();
+            return;
+        }
+        closing.add(session);
+        files.close(() -> {
+            session.close();
+            closing.remove(session);
+            updateSshService();
+        });
+    }
+
     private static void updateSshService() {
+        if (!closing.isEmpty()) return;
         for (Connection item : sessions.values()) {
             if (!item.ended) return;
         }
@@ -2275,7 +2543,11 @@ public final class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (activeSession != null && dock.isPanelOpen()) dock.closePanel();
-        else if (activeSession != null) showVault();
+        else if (activeSession != null && filesPanel.clearSelection()) return;
+        else if (activeSession != null && filesFront) {
+            filesFront = false;
+            updateSessionViews();
+        } else if (activeSession != null) showVault();
         else if (editing || page != Page.HOSTS) {
             hideKeyboard();
             passwordField.setText("");
@@ -2550,6 +2822,8 @@ public final class MainActivity extends Activity {
         private String lossReason;
         private boolean retrySecret;
         boolean reconnectPending;
+        SftpClient files;
+        boolean filesOpen;
         private boolean silent;
         private volatile byte[] resumeNotice;
         int columns = 80;
@@ -2582,7 +2856,7 @@ public final class MainActivity extends Activity {
 
         void continueFrom(Connection old) {
             silent = true;
-            lossReason = old.endReason;
+            lossReason = old.lossText();
             session.setConnectPatience(RECONNECT_PATIENCE_MS);
             byte[] earlier;
             synchronized (old.outputLock) { earlier = old.history.snapshot(); }
@@ -2593,7 +2867,7 @@ public final class MainActivity extends Activity {
             }
             resumeNotice = ("\u001b[0;33m\u2014 "
                     + Tr.t("Connection was lost in the background, reconnected. This is a new shell.")
-                    + " \u2014\u001b[0m\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    + " \u2014\r\n" + lossReason.replace("\n", "\r\n") + "\u001b[0m\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
         }
 
         void release() {
@@ -2601,7 +2875,7 @@ public final class MainActivity extends Activity {
             ended = true;
             needsWeb = false;
             reconnectPending = false;
-            session.close();
+            endSession(session, files);
             dismissTrust();
             dismissRestart();
         }
@@ -2787,6 +3061,7 @@ public final class MainActivity extends Activity {
             updateSshService();
             dismissTrust();
             session.close();
+            if (files != null) files.disconnected();
             destroyWeb();
             busy = false;
             screen.dock.setBusy(id, false);
@@ -2845,6 +3120,7 @@ public final class MainActivity extends Activity {
                 if ("Connected".equals(message)) {
                     shellConnected = true;
                     lossReason = null;
+                    if (files != null) files.connect(session);
                     statsNote = Tr.t("Loading server stats…");
                     if (screen != null && activeSession == this) {
                         if (!screen.aiOpen && ready) screen.focusTerminal(this);
@@ -2916,8 +3192,20 @@ public final class MainActivity extends Activity {
                     : loss == SshTerminalSession.Loss.ABORTED
                     ? Tr.t("The network connection was aborted by the system.")
                     : Tr.t("The server closed the connection.");
-            return session.lostInBackground()
-                    ? text + "\n" + Tr.t("This happened while the app was in the background.") : text;
+            if (!session.lostInBackground()) return text;
+            BackgroundTrace trace = session.trace();
+            long away = trace.backgroundMillis();
+            StringBuilder result = new StringBuilder(text).append('\n')
+                    .append(away < 0 ? Tr.t("This happened while the app was in the background.")
+                            : Tr.f("Lost after %s in the background.", BackgroundTrace.duration(away)));
+            if (trace.pauseMillis() > 0) {
+                result.append('\n').append(Tr.f("The system paused the app for %s.",
+                        BackgroundTrace.duration(trace.pauseMillis())));
+            }
+            if (trace.networkChanged()) {
+                result.append('\n').append(Tr.t("The network was switched off or changed."));
+            }
+            return result.toString();
         }
 
         @Override public void onClosed() {
@@ -2925,6 +3213,7 @@ public final class MainActivity extends Activity {
                 if (!alive() || ended) return;
                 password = null;
                 ended = true;
+                if (files != null) files.disconnected();
                 stats = null;
                 statsNote = "";
                 MainActivity screen = host;
