@@ -12,8 +12,6 @@ import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 
-import com.jcraft.jsch.ChannelSftp;
-import com.jcraft.jsch.SftpATTRS;
 import com.jcraft.jsch.SftpException;
 
 import java.io.Closeable;
@@ -111,26 +109,26 @@ final class SftpClient {
     private static final class Lane {
         final ExecutorService executor = Executors.newSingleThreadExecutor(task -> new Thread(task, "sftp"));
         final SshTerminalSession session;
-        volatile ChannelSftp channel;
+        volatile RemoteFiles channel;
 
         Lane(SshTerminalSession session) {
             this.session = session;
         }
 
-        ChannelSftp open() throws IOException, com.jcraft.jsch.JSchException {
-            ChannelSftp current = channel;
-            if (current == null || current.isClosed() || !current.isConnected()) {
+        RemoteFiles open() throws Exception {
+            RemoteFiles current = channel;
+            if (current == null || !current.alive()) {
                 drop();
-                current = session.openSftp();
+                current = session.openFiles();
                 channel = current;
             }
             return current;
         }
 
         void drop() {
-            ChannelSftp current = channel;
+            RemoteFiles current = channel;
             channel = null;
-            if (current != null) current.disconnect();
+            if (current != null) current.close();
         }
 
         void shutdown() {
@@ -139,17 +137,15 @@ final class SftpClient {
         }
 
         void abandon() {
-            ChannelSftp stuck = channel;
-            if (stuck != null) new Thread(stuck::disconnect, "sftp-cancel").start();
+            RemoteFiles stuck = channel;
+            if (stuck != null) new Thread(stuck::abort, "sftp-cancel").start();
             shutdown();
         }
     }
 
     private interface Job {
-        void run(ChannelSftp channel, AtomicBoolean cancel) throws Exception;
+        void run(RemoteFiles channel, AtomicBoolean cancel) throws Exception;
     }
-
-    private static final class Unavailable extends Exception {}
 
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -165,6 +161,8 @@ final class SftpClient {
     boolean connected;
     boolean loading;
     boolean truncated;
+    boolean shellMode;
+    int unusable;
     boolean showHidden;
     int sort = SftpPaths.SORT_NAME;
     String home;
@@ -328,9 +326,9 @@ final class SftpClient {
     private static void removeTemporary(Lane lane, Transfer item, String name) {
         if (name == null) return;
         try {
-            lane.open().rm(SftpPaths.escape(name));
-        } catch (SftpException failure) {
-            if (failure.id != ChannelSftp.SSH_FX_NO_SUCH_FILE) return;
+            lane.open().remove(name);
+        } catch (SftpException | SftpOps.Failure refused) {
+            return;
         } catch (Exception unreachable) {
             lane.drop();
             return;
@@ -366,18 +364,12 @@ final class SftpClient {
             String root = home;
             try {
                 if (current != ticket) return;
-                ChannelSftp channel;
-                try {
-                    channel = lane.open();
-                } catch (com.jcraft.jsch.JSchException refused) {
-                    throw new Unavailable();
-                }
-                if (root == null) root = channel.getHome();
+                RemoteFiles channel = lane.open();
+                if (root == null) root = channel.home();
                 if (directory == null) directory = root;
-                if (typed) directory = channel.realpath(directory);
-                SftpATTRS attrs = channel.stat(SftpPaths.escape(directory));
-                if (!attrs.isDir()) throw new SftpOps.Failure(SftpOps.Kind.MISSING, null);
-                SftpOps.Listing listing = SftpOps.list(channel, directory, () -> current != ticket);
+                directory = channel.directory(directory, typed);
+                SftpOps.Listing listing = channel.list(directory, () -> current != ticket);
+                boolean commands = channel.shell();
                 if (listing.truncated) lane.drop();
                 String found = directory;
                 String base = root;
@@ -391,6 +383,8 @@ final class SftpClient {
                     path = found;
                     entries = listing.entries;
                     truncated = listing.truncated;
+                    unusable = listing.unusable;
+                    shellMode = commands;
                     loading = false;
                     changed();
                 });
@@ -445,20 +439,20 @@ final class SftpClient {
 
     void newFolder(String directory, String name) {
         String target = SftpPaths.join(directory, name);
-        operate(Tr.t("Creating folder\u2026"), (channel, cancel) -> SftpOps.newFolder(channel, target));
+        operate(Tr.t("Creating folder\u2026"), (channel, cancel) -> channel.newFolder(target));
     }
 
     void rename(String directory, String from, String name) {
         String source = SftpPaths.join(directory, from);
         String target = SftpPaths.join(directory, name);
-        operate(Tr.t("Renaming\u2026"), (channel, cancel) -> SftpOps.rename(channel, source, target));
+        operate(Tr.t("Renaming\u2026"), (channel, cancel) -> channel.rename(source, target));
     }
 
     void delete(String directory, List<SftpEntry> items) {
         operate(Tr.t("Deleting\u2026"), (channel, cancel) -> {
             long[] before = new long[1];
             for (SftpEntry item : items) {
-                SftpOps.delete(channel, SftpPaths.join(directory, item.name), cancel::get,
+                channel.delete(SftpPaths.join(directory, item.name), cancel::get,
                         count -> operationCount = before[0] + count);
                 before[0] = operationCount;
             }
@@ -471,7 +465,7 @@ final class SftpClient {
         lane.executor.execute(() -> {
             String target = null;
             try {
-                target = lane.open().readlink(SftpPaths.escape(link));
+                target = lane.open().readlink(link);
             } catch (Exception failure) {
                 lane.drop();
             }
@@ -754,22 +748,18 @@ final class SftpClient {
         String temporary = null;
         try {
             attempt.check();
-            ChannelSftp channel = lane.open();
+            RemoteFiles channel = lane.open();
             String stale = item.temporary;
             if (stale != null) {
-                try {
-                    channel.rm(SftpPaths.escape(stale));
-                } catch (SftpException gone) {
-                    if (gone.id != ChannelSftp.SSH_FX_NO_SUCH_FILE) throw gone;
-                }
+                channel.remove(stale);
                 forget(item, stale);
             }
             String target = SftpPaths.join(item.remote, item.name);
-            SftpATTRS existing = SftpOps.find(channel, target);
+            SftpEntry existing = channel.find(target);
             Policy policy = item.policy;
             if (existing != null) {
                 if (policy == Policy.ASK) {
-                    conflict(item, attempt, existing.isDir(), existing.isLink());
+                    conflict(item, attempt, existing.directory, existing.link);
                     return;
                 }
                 if (policy == Policy.SKIP) {
@@ -781,7 +771,7 @@ final class SftpClient {
                     do {
                         if (++number > KEEP_LIMIT) throw new SftpOps.Failure(SftpOps.Kind.EXISTS, item.name);
                         target = SftpPaths.join(item.remote, SftpPaths.numbered(item.name, number));
-                    } while (SftpOps.find(channel, target) != null);
+                    } while (channel.find(target) != null);
                 }
             }
             ContentResolver resolver = context.getContentResolver();
@@ -795,7 +785,7 @@ final class SftpClient {
                     attempt.check();
                     temporary = sibling(item.remote, ".part");
                     item.temporary = temporary;
-                    SftpOps.upload(channel, stream, temporary, target, sibling(item.remote, ".bak"),
+                    channel.upload(stream, temporary, target, sibling(item.remote, ".bak"),
                             policy == Policy.REPLACE, declared, attempt::cancelled, attempt::commit,
                             count -> advance(item, attempt, count));
                     attempt.succeeded = true;
@@ -840,7 +830,7 @@ final class SftpClient {
         return created;
     }
 
-    private void save(ChannelSftp channel, String remote, Uri document, Attempt attempt, Transfer item)
+    private void save(RemoteFiles channel, String remote, Uri document, Attempt attempt, Transfer item)
             throws Exception {
         attempt.check();
         try (AssetFileDescriptor descriptor = context.getContentResolver()
@@ -850,13 +840,13 @@ final class SftpClient {
             try (OutputStream stream = descriptor.createOutputStream()) {
                 attempt.stream = stream;
                 attempt.check();
-                SftpOps.download(channel, remote, stream, attempt::cancelled, count -> advance(item, attempt, count));
+                channel.download(remote, stream, attempt::cancelled, count -> advance(item, attempt, count));
                 stream.close();
             }
         }
     }
 
-    private void saveNew(ChannelSftp channel, String remote, Uri parent, String name, Attempt attempt, Transfer item)
+    private void saveNew(RemoteFiles channel, String remote, Uri parent, String name, Attempt attempt, Transfer item)
             throws Exception {
         Uri document = create(parent, "application/octet-stream", name);
         attempt.created = true;
@@ -869,10 +859,10 @@ final class SftpClient {
         boolean single = !item.tree;
         try {
             attempt.check();
-            ChannelSftp channel = lane.open();
+            RemoteFiles channel = lane.open();
             String note = "";
             if (single) {
-                measure(item, attempt, SftpOps.downloadable(channel, item.remote).getSize());
+                measure(item, attempt, channel.downloadSize(item.remote));
                 save(channel, item.remote, local, attempt, item);
                 if (!attempt.claim()) throw new SftpOps.Failure(SftpOps.Kind.CANCELLED, null);
                 attempt.partial = null;
@@ -880,7 +870,7 @@ final class SftpClient {
                 Uri root = DocumentsContract.buildDocumentUriUsingTree(local,
                         DocumentsContract.getTreeDocumentId(local));
                 if (item.folder) {
-                    SftpOps.Tree tree = SftpOps.scan(channel, item.remote, attempt::cancelled);
+                    SftpOps.Tree tree = channel.scan(item.remote, attempt::cancelled);
                     measure(item, attempt, tree.bytes);
                     Map<String, Uri> folders = new HashMap<>();
                     for (SftpOps.Node node : tree.nodes) {
@@ -896,9 +886,7 @@ final class SftpClient {
                     }
                     if (tree.skipped > 0) note = Tr.f("%d links or special files skipped", tree.skipped);
                 } else {
-                    SftpATTRS attrs = channel.stat(SftpPaths.escape(item.remote));
-                    if (!attrs.isReg()) throw new SftpOps.Failure(SftpOps.Kind.NOT_REGULAR, item.name);
-                    measure(item, attempt, attrs.getSize());
+                    measure(item, attempt, channel.regularSize(item.remote));
                     saveNew(channel, item.remote, root, item.name, attempt, item);
                 }
             }
@@ -920,7 +908,7 @@ final class SftpClient {
     private static String describe(Exception error) {
         if (error instanceof SftpException && error.getCause() != null) return Tr.t("The file operation failed.");
         Exception failure = error instanceof SftpException ? SftpOps.failure((SftpException) error) : error;
-        if (failure instanceof Unavailable) return Tr.t("SFTP is not available on this server.");
+        if (failure instanceof RemoteFiles.Unavailable) return Tr.t("File access is not available on this server.");
         if (failure instanceof IOException || failure instanceof SecurityException) {
             return Tr.t("Could not read or write the file.");
         }

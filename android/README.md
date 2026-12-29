@@ -1,7 +1,7 @@
 # Netcatty for Android
 
 A native Android SSH client that works with hosts, snippets and terminal
-settings from desktop Netcatty. This page describes version **0.10.0**. Get the APK from
+settings from desktop Netcatty. This page describes version **0.10.1**. Get the APK from
 [Releases](https://github.com/ShmelSiniy/Netcatty/releases) and install it over
 an earlier release to keep your data. The app is not on Google Play.
 
@@ -60,7 +60,12 @@ passwords or private keys, or provide desktop features such as plugins.
 Tap the folder icon in the dock of a connected terminal. On tablets the files
 open in a side panel next to the terminal, on phones in a separate tab. SFTP runs
 inside the SSH connection that is already open and verified, so nothing is asked
-again; the server must have its SFTP subsystem enabled.
+again. Files open only when you tap the icon.
+
+Servers without SFTP, such as routers with Entware, work too: the app then uses
+ordinary shell commands over the same connection and says so in the panel. This
+needs a POSIX shell; a router's own command line is not enough. In this mode,
+names containing line breaks are not shown, only counted.
 
 You can upload files, download files and folders, create folders, rename and
 delete. Long-press an entry to select several. Android's own file picker chooses
@@ -122,8 +127,11 @@ and uses the detected icon unless a manual icon was selected on the PC. A
 foreground service keeps the network awake while SSH sessions are open in the
 background. If the system still drops a connection there, the app reconnects once
 when you return, provided the login is saved or the key has no passphrase; the
-server then starts a new shell. If the system stops the whole app, its sessions
-end. **Settings → Background connections** opens the battery settings.
+server then starts a new shell. The app then shows why the connection was lost
+and how long after you left the app it happened. If the system stops the whole
+app, its sessions end. **Settings → Background connections** opens the battery
+settings. It can also request the battery optimization exemption and, on Huawei
+and Honor, open the app launch settings.
 
 ## AI provider
 

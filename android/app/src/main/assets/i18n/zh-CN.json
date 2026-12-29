@@ -444,7 +444,6 @@
   "Cancelling…": "正在取消…",
   "%d links or special files skipped": "已跳过 %d 个链接或特殊文件",
   "The file operation failed.": "文件操作失败。",
-  "SFTP is not available on this server.": "此服务器不支持 SFTP。",
   "Could not read or write the file.": "无法读取或写入文件。",
   "Permission denied.": "权限被拒绝。",
   "No such file or folder.": "文件或文件夹不存在。",
@@ -528,5 +527,8 @@
   "%.2f GB": "%.2f GB",
   "Only the first %d entries are shown.": "仅显示前 %d 个条目。",
   "Transfers are still running. Closing the terminal stops them.": "传输仍在进行中。关闭终端将停止这些传输。",
-  "Close anyway": "仍然关闭"
+  "Close anyway": "仍然关闭",
+  "No SFTP server found, using shell commands": "未找到 SFTP 服务器，正在使用 shell 命令",
+  "Names that cannot be shown: %d": "无法显示的名称：%d",
+  "File access is not available on this server.": "此服务器无法访问文件。"
 }

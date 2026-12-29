@@ -1,6 +1,5 @@
 package io.github.shmelsiniy.netcatty.android;
 
-import com.jcraft.jsch.ChannelSftp;
 import com.jcraft.jsch.ChannelShell;
 import com.jcraft.jsch.ChannelExec;
 import com.jcraft.jsch.HostKey;
@@ -61,6 +60,7 @@ public final class SshTerminalSession implements AutoCloseable {
     private java.util.concurrent.ScheduledFuture<?> aliveRestore;
     private java.util.concurrent.ScheduledFuture<?> backgroundTick;
     private final BackgroundTrace trace = new BackgroundTrace();
+    private volatile FilesAccess files;
     private static final Object PIN_LOCK = new Object();
     private final File knownHosts;
     private final Listener listener;
@@ -122,21 +122,27 @@ public final class SshTerminalSession implements AutoCloseable {
 
     BackgroundTrace trace() { return trace; }
 
-    ChannelSftp openSftp() throws IOException, com.jcraft.jsch.JSchException {
+    RemoteFiles openFiles() throws Exception {
         Session active = session;
         if (closed.get() || shell == null || active == null || !active.isConnected()) {
             throw new IOException("Not connected");
         }
-        ChannelSftp channel = (ChannelSftp) active.openChannel("sftp");
-        boolean opened = false;
-        try {
-            channel.connect(TIMEOUT_MS);
-            opened = !closed.get();
-        } finally {
-            if (!opened) channel.disconnect();
+        FilesAccess access;
+        synchronized (ptyStateLock) {
+            if (files == null) files = new FilesAccess(active);
+            access = files;
         }
-        if (!opened) throw new IOException("Not connected");
-        return channel;
+        RemoteFiles opened = access.open();
+        if (closed.get()) {
+            opened.close();
+            throw new IOException("Not connected");
+        }
+        return opened;
+    }
+
+    private void filesLost() {
+        FilesAccess access = files;
+        if (access != null) access.lost();
     }
 
     Loss loss() {
@@ -213,6 +219,7 @@ public final class SshTerminalSession implements AutoCloseable {
         if (closed.get() || socketEnded || socketFailure != null) return;
         lostInBackground = background || unverified;
         if (lostInBackground) trace.lost(android.os.SystemClock.elapsedRealtime());
+        filesLost();
         if (failure == null) socketEnded = true;
         else socketFailure = failure;
     }
@@ -330,6 +337,7 @@ public final class SshTerminalSession implements AutoCloseable {
             if (!closed.get()) listener.onStatus("SSH error: " + failure.getMessage());
         } finally {
             Arrays.fill(secret, (byte) 0);
+            if (!closed.get()) filesLost();
             if (!socketEnded && socketFailure == null) lostInBackground = background || unverified;
             if (lostInBackground) trace.lost(android.os.SystemClock.elapsedRealtime());
             closed.set(true);

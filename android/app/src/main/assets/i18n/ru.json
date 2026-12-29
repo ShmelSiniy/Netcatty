@@ -444,7 +444,6 @@
   "Cancelling…": "Отмена…",
   "%d links or special files skipped": "Пропущено ссылок и специальных файлов: %d",
   "The file operation failed.": "Не удалось выполнить операцию с файлом.",
-  "SFTP is not available on this server.": "SFTP недоступен на этом сервере.",
   "Could not read or write the file.": "Не удалось прочитать или записать файл.",
   "Permission denied.": "Доступ запрещен.",
   "No such file or folder.": "Файл или папка не найдены.",
@@ -528,5 +527,8 @@
   "%.2f GB": "%.2f ГБ",
   "Only the first %d entries are shown.": "Показаны только первые %d элементов.",
   "Transfers are still running. Closing the terminal stops them.": "Передачи ещё идут. Закрытие терминала остановит их.",
-  "Close anyway": "Всё равно закрыть"
+  "Close anyway": "Всё равно закрыть",
+  "No SFTP server found, using shell commands": "SFTP-сервер не найден, используются команды оболочки",
+  "Names that cannot be shown: %d": "Имён, которые нельзя показать: %d",
+  "File access is not available on this server.": "Доступ к файлам на этом сервере недоступен."
 }

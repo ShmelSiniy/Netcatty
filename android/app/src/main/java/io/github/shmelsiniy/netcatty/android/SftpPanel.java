@@ -69,6 +69,7 @@ final class SftpPanel extends LinearLayout {
     private final Button propertiesSelected;
     private final TextView path;
     private final TextView limit;
+    private final TextView notes;
     private final ListView list;
     private final LinearLayout message;
     private final TextView messageText;
@@ -158,6 +159,10 @@ final class SftpPanel extends LinearLayout {
         limit.setPadding(dp(12), 0, dp(12), dp(4));
         limit.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         addView(limit, new LayoutParams(-1, -2));
+
+        notes = text(12, VaultStyle.muted(activity));
+        notes.setPadding(dp(12), 0, dp(12), dp(4));
+        addView(notes, new LayoutParams(-1, -2));
 
         FrameLayout body = new FrameLayout(activity);
         list = new ListView(activity);
@@ -308,6 +313,13 @@ final class SftpPanel extends LinearLayout {
         else if (client.error != null) status = client.error;
         else if (items.isEmpty()) status = Tr.t("This folder is empty.");
         limit.setVisibility(client.loaded() && client.truncated ? VISIBLE : GONE);
+        String note = "";
+        if (client.loaded() && client.shellMode) note = Tr.t("No SFTP server found, using shell commands");
+        if (client.loaded() && client.unusable > 0) {
+            note += (note.isEmpty() ? "" : "\n") + Tr.f("Names that cannot be shown: %d", client.unusable);
+        }
+        notes.setText(note);
+        notes.setVisibility(note.isEmpty() ? GONE : VISIBLE);
         message.setVisibility(status == null ? GONE : VISIBLE);
         list.setVisibility(status == null ? VISIBLE : INVISIBLE);
         messageText.setText(status == null ? "" : status);

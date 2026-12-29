@@ -41,6 +41,7 @@ final class SftpOps {
     static final class Listing {
         final List<SftpEntry> entries = new ArrayList<>();
         boolean truncated;
+        int unusable;
     }
 
     static final class Node {
@@ -209,6 +210,7 @@ final class SftpOps {
                 int count;
                 do count = in.read(target, offset, length);
                 while (count == 0 && length > 0);
+                if (channel.isClosed()) throw new IOException("channel closed");
                 if (count > 0) read[0] += count;
                 return count;
             }
@@ -268,6 +270,7 @@ final class SftpOps {
         long[] written = new long[1];
         OutputStream counted = new FilterOutputStream(destination) {
             @Override public void write(byte[] source, int offset, int length) throws IOException {
+                if (channel.isClosed()) throw new IOException("channel closed");
                 out.write(source, offset, length);
                 written[0] += length;
             }
