@@ -2337,7 +2337,8 @@ public final class MainActivity extends Activity {
         boolean tab = active != null && !beside && filesFront && active.filesOpen;
         boolean files = active != null && beside && active.filesOpen && !aiOpen;
         boolean visible = aiOpen && active != null && !tab;
-        terminalStack.setOrientation(files || (!tab && aiSideBySide)
+        boolean horizontal = files || (!tab && aiSideBySide);
+        terminalStack.setOrientation(horizontal
                 ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         terminalAi.setVisibility(visible ? View.VISIBLE : View.GONE);
         aiDivider.setVisibility(visible ? View.VISIBLE : View.GONE);
@@ -2349,7 +2350,7 @@ public final class MainActivity extends Activity {
         aiDivider.setLayoutParams(aiSideBySide ? new LinearLayout.LayoutParams(handle, -1)
                 : new LinearLayout.LayoutParams(-1, handle));
         float weight = collapsed ? 0f : visible ? 1f - aiWeight : files ? 1f - filesWeight : 1f;
-        terminalView.setLayoutParams(files || (visible && aiSideBySide)
+        terminalView.setLayoutParams(horizontal
                 ? new LinearLayout.LayoutParams(0, -1, weight) : new LinearLayout.LayoutParams(-1, 0, weight));
         terminalView.setVisibility(tab ? View.GONE : View.VISIBLE);
         filesDivider.setVisibility(files ? View.VISIBLE : View.GONE);
