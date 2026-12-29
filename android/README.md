@@ -1,7 +1,7 @@
 # Netcatty for Android
 
 A native Android SSH client that works with hosts, snippets and terminal
-settings from desktop Netcatty. This page describes version **0.10.1**. Get the APK from
+settings from desktop Netcatty. This page describes version **0.10.2**. Get the APK from
 [Releases](https://github.com/ShmelSiniy/Netcatty/releases) and install it over
 an earlier release to keep your data. The app is not on Google Play.
 
