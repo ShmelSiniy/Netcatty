@@ -32,6 +32,13 @@ public final class PtyReadinessCheck {
         check(state.readyGeneration() >= 0);
         send(state, "\u001b[?2004h\u001b[0m");
         check(state.readyGeneration() >= 0);
+        send(state, "\u0007"); // bash rings for an unknown key such as a focus report
+        check(state.readyGeneration() >= 0);
+        send(state, "\u001b[K");
+        check(state.readyGeneration() >= 0);
+        send(state, "\u001b[2K");
+        check(state.readyGeneration() == -1);
+        send(state, "\u001b]133;A\u0007$ \u001b]133;B\u0007");
         send(state, "\u001b]133;Crash\u0007");
         check(state.readyGeneration() == -1);
         send(state, "\u001b]133;A\u0007\u001b]7;file://host/home\u0007$ \u001b]133;B\u0007");

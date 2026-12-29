@@ -11,12 +11,22 @@ public final class PtyCommandCaptureCheck {
     public static void main(String[] args) {
         String marker = "0123456789abcdef0123456789abcdef";
         String nonce = "fedcba9876543210fedcba9876543210";
-        String script = PtyCommandCapture.agentScript(marker, nonce, "echo hi\nls");
+        String script = PtyCommandCapture.agentScript(marker, nonce, "echo hi\nls", false);
+        // zsh would run "command eval" as an external program; only the plain path may use it.
+        check(script.contains("; then eval \"${") && !script.contains("command eval"));
+        check(PtyCommandCapture.agentScript(marker, nonce, "echo hi\nls", true)
+                .equals(script.replace("; then eval ", "; then command eval ")));
         check(script.endsWith("\r") && script.indexOf('\r') == script.length() - 1);
         for (int i = 0; i < script.length() - 1; i++) check(script.charAt(i) >= 0x20 && script.charAt(i) != 0x7f);
         check(script.startsWith(" if [ -n \"${BASH_VERSION-}\" ]; then case \"$PS1\" in *'nc=" + nonce + "'*) ;; "));
         check(script.contains("PS1='\\[\\e]133;A;nc=" + nonce + "\\a\\]'\"$PS1\"'\\[\\e]133;B;nc=" + nonce + "\\a\\]'"));
         check(script.getBytes(StandardCharsets.UTF_8).length < 4000);
+        String direct = PtyCommandCapture.shortScript(marker, "echo 'a b' \"$x\"");
+        check(direct.equals(" printf '\\n%s%s\\n' '__NC_" + marker + "' '_S'; command eval 'echo '\\''a b'\\'' \"$x\"'; "
+                + "printf '\\n%s%s%s\\n' '__NC_" + marker + "' '_E:' \"$?\"\r"));
+        check(PtyCommandCapture.shortScript(marker, "pwd").length() < 200);
+        check(PtyCommandCapture.shortScript(marker, "echo hi\nls") == null);
+        check(PtyCommandCapture.shortScript(marker, "printf 'a\tb'") == null);
         // The echoed script is hidden and replaced by the command only.
         PtyDisplayFilter filter = new PtyDisplayFilter(script, marker, "echo hi\nls");
         byte[] echo = (script.substring(0, script.length() - 1) + "\r\n").getBytes(StandardCharsets.UTF_8);

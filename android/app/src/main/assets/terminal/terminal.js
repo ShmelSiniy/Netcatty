@@ -45,6 +45,9 @@
   const fit = new FitAddon.FitAddon();
   terminal.loadAddon(fit);
   terminal.open(document.getElementById('terminal'));
+  const fillStyle = document.createElement('style');
+  fillStyle.textContent = window.netcattyColors.css(theme);
+  document.head.append(fillStyle);
   const modifiers = { ctrl: false, alt: false };
   window.netcattyModifier = name => {
     if (name !== 'ctrl' && name !== 'alt') return;
@@ -236,6 +239,7 @@
   window.netcattySetTheme = override => {
     const next = themeFor(override);
     terminal.options.theme = next;
+    fillStyle.textContent = window.netcattyColors.css(next);
     document.body.style.backgroundColor = next.background;
     NetcattyTerminal.palette(String(next.background), String(next.foreground), String(next.cursor));
   };

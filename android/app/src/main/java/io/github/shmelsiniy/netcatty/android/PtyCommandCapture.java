@@ -21,8 +21,10 @@ final class PtyCommandCapture {
      * Builds the single-line terminal script for one agent command. A bash-only, idempotent prefix tags the
      * current shell's PS1 with OSC 133 markers carrying the session nonce (literal backslash-e / backslash-a,
      * interpreted by bash's prompt expansion), so later commands in this shell are verified automatically.
+     * {@code plain} is for a prompt not known to be Bash's: ash needs {@code command eval} to survive a syntax
+     * error, while zsh, which has bracketed paste, would look for an external program of that name.
      */
-    static String agentScript(String marker, String nonce, String command) {
+    static String agentScript(String marker, String nonce, String command, boolean plain) {
         if (!marker.matches("[a-f0-9]{32}") || !nonce.matches("[a-f0-9]{32}")) throw new IllegalArgumentException("Invalid marker");
         String encodedCommand = java.util.Base64.getEncoder().encodeToString(command.getBytes(StandardCharsets.UTF_8));
         String variable = "__nc_" + marker;
@@ -30,8 +32,20 @@ final class PtyCommandCapture {
                 + "*) PS1='\\[\\e]133;A;nc=" + nonce + "\\a\\]'\"$PS1\"'\\[\\e]133;B;nc=" + nonce + "\\a\\]';; esac; fi; ";
         return " " + bootstrap + "printf '\\n%s%s\\n' '__NC_" + marker + "' '_S'; "
                 + "if " + variable + "=$(printf %s '" + encodedCommand + "' | command base64 -d && printf .); then "
-                + "eval \"${" + variable + "%.}\"; else printf '%s\\n' 'Cannot decode command'; false; fi; "
+                + (plain ? "command " : "") + "eval \"${" + variable + "%.}\"; else printf '%s\\n' 'Cannot decode command'; false; fi; "
                 + "printf '\\n%s%s%s\\n' '__NC_" + marker + "' '_E:' \"$?\"; unset " + variable + "\r";
+    }
+
+    /**
+     * The script for a prompt that is not known to be Bash's: BusyBox ash may limit a line to 512 characters and
+     * lack base64, so the command is quoted directly. Null when it has control characters and must be encoded.
+     * {@code command eval} keeps a syntax error from discarding the rest of the line, end marker included.
+     */
+    static String shortScript(String marker, String command) {
+        if (!marker.matches("[a-f0-9]{32}")) throw new IllegalArgumentException("Invalid marker");
+        for (int i = 0; i < command.length(); i++) if (Character.isISOControl(command.charAt(i))) return null;
+        return " printf '\\n%s%s\\n' '__NC_" + marker + "' '_S'; command eval '" + command.replace("'", "'\\''")
+                + "'; printf '\\n%s%s%s\\n' '__NC_" + marker + "' '_E:' \"$?\"\r";
     }
 
     PtyCommandCapture(String marker) {

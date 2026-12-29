@@ -40,7 +40,7 @@ final class PtyReadiness {
             switch (parser) {
                 case TEXT:
                     if (b == 27) parser = ESCAPE;
-                    else if (ready) invalidate();
+                    else if (ready && b != 7) invalidate(); // BEL prints nothing
                     break;
                 case ESCAPE:
                     if (b == ']') { osc.setLength(0); parser = OSC; }
@@ -50,7 +50,8 @@ final class PtyReadiness {
                 case CSI:
                     if (b >= 0x40 && b <= 0x7e) {
                         String sequence = csi.toString() + (char) b;
-                        if (ready && !sequence.matches("[0-9;:]*m|\\?2004[hl]")) invalidate();
+                        // Bash in a POSIX locale erases to the end of the line after its prompt.
+                        if (ready && !sequence.matches("[0-9;:]*m|\\?2004[hl]|0?K")) invalidate();
                         parser = TEXT;
                     } else if (b >= 0x20 && b <= 0x3f && csi.length() < 32) csi.append((char) b);
                     else { invalidate(); parser = TEXT; }

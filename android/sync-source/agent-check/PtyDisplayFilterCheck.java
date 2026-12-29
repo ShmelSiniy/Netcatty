@@ -31,7 +31,7 @@ public final class PtyDisplayFilterCheck {
 
     public static void main(String[] args) throws Exception {
         String id = "0123456789abcdef0123456789abcdef";
-        String script = PtyCommandCapture.agentScript(id, "fedcba9876543210fedcba9876543210", "pwd");
+        String script = PtyCommandCapture.agentScript(id, "fedcba9876543210fedcba9876543210", "pwd", false);
         // Real captures: displayed text must be the command, CRLF, the output, then the next prompt only.
         String[] captures = {NARROW_COLOR, NARROW_PLAIN, WIDE_COLOR};
         for (String capture : captures) {
@@ -50,6 +50,13 @@ public final class PtyDisplayFilterCheck {
         check("x\r\nPROMPT".equals(run(prefix + "\r\n__NC_" + id + "_E:0\r\nPROMPT", script, id, "x", 1)));
         check("x\r\nabc\r\n\r\nPROMPT".equals(run(prefix + "abc\r\n\r\n\r\n__NC_" + id + "_E:0\r\nPROMPT", script, id, "x", 1)));
         check("x\r\nabc\r\nPROMPT".equals(run(prefix + "abc\r\n__NC_" + id + "_E:7\r\nPROMPT", script, id, "x", 2)));
+        // BusyBox ash echoes the short script, wrapped at the terminal width, and asks for the cursor after its prompt.
+        String direct = PtyCommandCapture.shortScript(id, "pwd");
+        String ash = direct.substring(0, 40) + "\r\r\n" + direct.substring(40, direct.length() - 1) + "\r\n\r\n__NC_" + id
+                + "_S\r\n/root\r\n\r\n__NC_" + id + "_E:0\r\n/root # \u001b[6n";
+        for (int chunk : new int[] {1, 7, 4096}) {
+            check("pwd\r\n/root\r\n/root # \u001b[6n".equals(run(ash, direct, id, "pwd", chunk)));
+        }
         // Control characters in the command are escaped.
         check("bad\\u001b[31m\r\n".equals(run(prefix + "__NC_" + id + "_E:0\r\n", script, id, "bad\u001b[31m", 4)));
         // Fail open: start marker never arrives, held echo is released by flushPending.

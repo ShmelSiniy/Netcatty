@@ -1,6 +1,9 @@
 package io.github.shmelsiniy.netcatty.android;
 
-/** Conservative, best-effort Bash prompt detection for explicitly approved commands. */
+/**
+ * Conservative, best-effort prompt detection for explicitly approved commands: a Bash prompt between bracketed-paste
+ * toggles, or, while bracketed paste is off (BusyBox ash, older Bash), a bare prompt on a fresh line or screen.
+ */
 final class PtyPromptHeuristic {
     private static final int TEXT = 0, ESC = 1, CSI = 2, OTHER = 3, OTHER_ESC = 4;
     private final StringBuilder line = new StringBuilder();
@@ -8,6 +11,7 @@ final class PtyPromptHeuristic {
     private int parser = TEXT;
     private boolean bracketedPaste, alternateScreen, invalidLine;
     private boolean sawPasteDisabled, sawSubmitCycle;
+    private boolean sawNewline, invalidPlainLine; // the plain path's own view of the current line
     private int pasteMode; // 0 unknown, 1 enabled, 2 disabled
     private boolean resizing;
     private boolean redrawStarted;
@@ -27,6 +31,7 @@ final class PtyPromptHeuristic {
         bracketedPaste = false;
         sawPasteDisabled = pasteMode == 2;
         sawSubmitCycle = false;
+        sawNewline = false;
         resizing = false;
         redrawStarted = false;
         resizeTickets = 0;
@@ -47,19 +52,25 @@ final class PtyPromptHeuristic {
                         line.setLength(0);
                         if (resizing && b == '\r') redrawStarted = true;
                         invalidLine = !(resizing && b == '\r');
-                        if (b == '\n') resizing = false;
+                        if (b == '\n') {
+                            resizing = false;
+                            sawNewline = true;
+                            invalidPlainLine = false;
+                        }
                     }
                     else if (b >= 32 && b <= 126 && line.length() < 512) line.append((char) b);
-                    else invalidLine = true;
+                    else if (b != 7) invalidate(); // BEL prints nothing
                     break;
                 case ESC:
                     if (b == '[') { sequence.setLength(0); parser = CSI; }
                     else if (b == ']') parser = OTHER;
-                    else { invalidLine = true; parser = TEXT; }
+                    else { invalidate(); parser = TEXT; }
                     break;
                 case CSI:
                     if (b >= 0x40 && b <= 0x7e) {
                         String control = sequence.toString() + (char) b;
+                        // Colours, key modes, cursor visibility, the title stack and ash's position query move nothing.
+                        if (!control.matches(">?[0-9;:]*m|6n|\\?25[hl]|2[23](;[0-9]+)*t")) invalidPlainLine = true;
                         if ("?2004h".equals(control) && !bracketedPaste) {
                             if (sawPasteDisabled) sawSubmitCycle = true;
                             pasteMode = 1;
@@ -68,12 +79,21 @@ final class PtyPromptHeuristic {
                             invalidLine = false;
                         } else if ("?2004l".equals(control)) { bracketedPaste = false; pasteMode = 2; sawPasteDisabled = true; resizing = false; }
                         else if ("?1049h".equals(control) || "?47h".equals(control) || "?1047h".equals(control)) alternateScreen = true;
-                        else if ("?1049l".equals(control) || "?47l".equals(control) || "?1047l".equals(control)) { alternateScreen = false; bracketedPaste = false; }
+                        else if ("?1049l".equals(control) || "?47l".equals(control) || "?1047l".equals(control)) {
+                            // The restored screen can get the prompt with no newline (BusyBox less, vi).
+                            if (alternateScreen) {
+                                line.setLength(0);
+                                sawNewline = true;
+                                invalidPlainLine = false;
+                            }
+                            alternateScreen = false;
+                            bracketedPaste = false;
+                        }
                         else if (!(resizing && ("K".equals(control) || "A".equals(control)))
                                 && !control.matches("[0-9;:]*m")) invalidLine = true;
                         parser = TEXT;
                     } else if (b >= 0x20 && b <= 0x3f && sequence.length() < 32) sequence.append((char) b);
-                    else { invalidLine = true; parser = TEXT; }
+                    else { invalidate(); parser = TEXT; }
                     break;
                 case OTHER:
                     if (b == 7) parser = TEXT;
@@ -81,22 +101,27 @@ final class PtyPromptHeuristic {
                     break;
                 case OTHER_ESC:
                     if (b == '\\') parser = TEXT;
-                    else { invalidLine = true; parser = TEXT; }
+                    else { invalidate(); parser = TEXT; }
                     break;
                 default:
-                    invalidLine = true;
+                    invalidate();
                     parser = TEXT;
             }
         }
-        if (resizing && redrawStarted && readyGeneration() >= 0) {
+        if (resizing && redrawStarted && bracketedReady()) {
             if (resizeTickets > 0) resizeTickets--;
             resizing = resizeTickets > 0 && System.nanoTime() < resizeDeadline;
             redrawStarted = false;
         }
     }
 
+    private void invalidate() {
+        invalidLine = true;
+        invalidPlainLine = true;
+    }
+
     void expectResize() {
-        if (resizing || readyGeneration() >= 0) {
+        if (resizing || bracketedReady()) {
             resizing = true;
             resizeTickets = Math.min(16, resizeTickets + 1);
             resizeDeadline = System.nanoTime() + 2_000_000_000L;
@@ -105,12 +130,28 @@ final class PtyPromptHeuristic {
 
     long readyGeneration() {
         if (resizing && System.nanoTime() >= resizeDeadline) { resizing = false; resizeTickets = 0; redrawStarted = false; }
-        if (parser != TEXT || alternateScreen || !bracketedPaste || invalidLine) return -1;
-        if (expectedUser.isEmpty()) return -1;
+        return bracketedReady() || plainReady() ? generation : -1;
+    }
+
+    private boolean bracketedReady() {
+        if (parser != TEXT || alternateScreen || !bracketedPaste || invalidLine) return false;
+        if (expectedUser.isEmpty()) return false;
         String expression = java.util.regex.Pattern.quote(expectedUser)
                 + "@[A-Za-z0-9_.-]+:(?:~(?:/[^\\r\\n]*)?|/[^\\r\\n]*)[$#] ";
-        return line.toString().matches(expression) ? generation : -1;
+        return line.toString().matches(expression);
     }
+
+    /** The prompt must begin a line printed since the last input and have nothing typed after it. */
+    private boolean plainReady() {
+        if (parser != TEXT || alternateScreen || bracketedPaste || !sawNewline || invalidPlainLine) return false;
+        if (expectedUser.isEmpty()) return false;
+        String expression = "(?:" + java.util.regex.Pattern.quote(expectedUser)
+                + "@[A-Za-z0-9_.-]+:)?[~/][^\\s#$]* ?[$#] ";
+        return line.toString().matches(expression);
+    }
+
+    /** True when a ready prompt is not between bracketed-paste toggles, so the shell may not be Bash. */
+    boolean plain() { return !bracketedPaste; }
 
     boolean consume(long expected) {
         if (expected < 0 || readyGeneration() != expected) return false;
@@ -118,5 +159,5 @@ final class PtyPromptHeuristic {
         return true;
     }
 
-    boolean sawSubmitCycle() { return sawSubmitCycle; }
+    boolean sawSubmitCycle() { return sawSubmitCycle || plainReady(); }
 }

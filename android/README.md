@@ -1,7 +1,7 @@
 # Netcatty for Android
 
 A native Android SSH client that works with hosts, snippets and terminal
-settings from desktop Netcatty. This page describes version **0.10.2**. Get the APK from
+settings from desktop Netcatty. This page describes version **0.10.3**. Get the APK from
 [Releases](https://github.com/ShmelSiniy/Netcatty/releases) and install it over
 an earlier release to keep your data. The app is not on Google Play.
 
@@ -152,9 +152,9 @@ sensitive information; previous exchanges can also include earlier terminal outp
 and tool results. The AI can use the active SSH session with these modes:
 
 - **Observer** reads permitted terminal context and does not run commands.
-- **Confirm** asks before each command. On a standard Bash prompt it can use a
-  best-effort prompt check; check that the shell is idle and the command line is
-  empty before approving.
+- **Confirm** asks before each command. On a standard Bash or BusyBox ash prompt
+  it can use a best-effort prompt check; check that the shell is idle and the
+  command line is empty before approving.
 - **Auto** runs commands without a separate approval when the terminal appears
   to be ready. Like the desktop prompt detection, the fallback for an ordinary
   Bash prompt is a best-effort estimate.
@@ -172,7 +172,7 @@ and authenticated on the server. Review the command and press Enter to run it.
 
 Selecting **Auto** in the AI panel asks for confirmation (terminal output can contain prompt injection; Auto runs commands without asking). The mode resets to Confirm on a new chat or when the terminal changes.
 
-Auto needs no manual setup. The first command in each shell asks for one confirmation; it also tags that bash shell's prompt (`PS1`, current shell only, not persisted) with OSC 133 markers carrying a per-session secret. Later commands in that shell then run without asking. A nested SSH/su/sudo shell or a shell that resets `PS1` is not tagged, so Auto asks again instead of running on another host. Non-bash shells ask every time.
+Auto needs no manual setup. The first command in each shell asks for one confirmation; it also tags that bash shell's prompt (`PS1`, current shell only, not persisted) with OSC 133 markers carrying a per-session secret. Later commands in that shell then run without asking. A nested SSH/su/sudo shell or a shell that resets `PS1` is not tagged, so Auto asks again instead of running on another host. Non-bash shells, and bash without bracketed paste (by default older than 5.1), ask every time.
 
 ## Appearance
 

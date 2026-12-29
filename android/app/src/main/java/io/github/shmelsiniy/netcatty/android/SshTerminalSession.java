@@ -82,6 +82,7 @@ public final class SshTerminalSession implements AutoCloseable {
     private boolean captureInputSubmitted;
     private boolean captureInterrupted;
     private boolean strayReply;
+    private boolean redrawnEdit; // the shell may reprint its prompt while the edited line is still there
     private static final long COMPLETION_LIMIT_MS = 30 * 60 * 1000L;
     private static final long DISPATCH_LIMIT_MS = 30000;
     private static final long PROMPT_BACK_MS = 2000;
@@ -302,6 +303,7 @@ public final class SshTerminalSession implements AutoCloseable {
                         if (ptyReadiness.readyGeneration() >= 0 || ptyPrompt.readyGeneration() >= 0) activity.prompt();
                         reportBusy();
                         scheduleQuietCheck(ShellActivity.QUIET_MS);
+                        clearFinishedEdit();
                         if (awaitingSubmittedPrompt) {
                             if (ptyReadiness.isHardBusy() || ptyReadiness.busyGeneration() != submissionBusyGeneration)
                                 submissionSawBusy = true;
@@ -467,6 +469,19 @@ public final class SshTerminalSession implements AutoCloseable {
         }
     }
 
+    /**
+     * Called under ptyStateLock. A key without Enter (F10, q, mouse input) can leave a full-screen program too:
+     * a whole prompt cycle printed after the last input means the edited line is gone.
+     */
+    private void clearFinishedEdit() {
+        if (dirtyUserEdit && !redrawnEdit && pendingUserWrites == 0 && ptyPrompt.sawSubmitCycle()
+                && (ptyReadiness.readyGeneration() >= 0 || ptyPrompt.readyGeneration() >= 0)) {
+            dirtyUserEdit = false;
+            awaitingSubmittedPrompt = false;
+            submissionSawBusy = false;
+        }
+    }
+
     /** Chooses the failure for an unverified shell: bootstrap confirmation when the prompt looks ready, else not-ready. */
     private IOException notReady(boolean allowLikelyPrompt) {
         synchronized (ptyStateLock) {
@@ -493,10 +508,15 @@ public final class SshTerminalSession implements AutoCloseable {
         PtyCommandCapture capture = new PtyCommandCapture(marker);
         // The entire command must travel as one printable terminal line. Literal newlines or
         // control bytes can be interpreted by the foreground terminal before the shell sees quotes.
-        String script = PtyCommandCapture.agentScript(marker, promptNonce, command);
-        if (script.getBytes(StandardCharsets.UTF_8).length > 4000) {
+        String script = PtyCommandCapture.agentScript(marker, promptNonce, command, false);
+        String encodedPlain = PtyCommandCapture.agentScript(marker, promptNonce, command, true);
+        // The plain variant is the longer of the two, so the limit holds for whichever is sent.
+        if (encodedPlain.getBytes(StandardCharsets.UTF_8).length > 4000) {
             throw new AgentLoop.CommandNotSent("Command is too long for the terminal.");
         }
+        String shortScript = PtyCommandCapture.shortScript(marker, command);
+        String plainScript = shortScript != null && shortScript.getBytes(StandardCharsets.UTF_8).length <= 4000
+                ? shortScript : encodedPlain;
         // A command's end marker can arrive just before the shell redraws its next prompt.
         long promptDeadline = android.os.SystemClock.elapsedRealtime() + 2000;
         while (true) {
@@ -519,15 +539,26 @@ public final class SshTerminalSession implements AutoCloseable {
                         ? ptyPrompt.readyGeneration() : -1;
                 dispatched = writer.submit(() -> {
                 OutputStream stream;
+                String line = script;
                 boolean clearLine = false;
                 synchronized (ptyStateLock) {
                     if (abandoned.get() || Thread.currentThread().isInterrupted() || closed.get()
                             || !valid.getAsBoolean() || input == null || ptyCapture != null
-                            || pendingUserWrites != 0 || dirtyUserEdit || inputGeneration != userInputGeneration
-                            || !(ptyReadiness.consume(promptGeneration)
-                            || (allowLikelyPrompt && !ptyReadiness.isHardBusy()
-                            && ptyPrompt.consume(likelyPromptGeneration)))) {
+                            || pendingUserWrites != 0 || dirtyUserEdit || inputGeneration != userInputGeneration) {
                         throw new java.util.concurrent.CompletionException(notReady(allowLikelyPrompt));
+                    }
+                    // The form follows the prompt consumed here; consuming resets what tells them apart.
+                    if (!ptyReadiness.consume(promptGeneration)) {
+                        boolean plain = ptyPrompt.plain();
+                        if (!(allowLikelyPrompt && !ptyReadiness.isHardBusy()
+                                && ptyPrompt.consume(likelyPromptGeneration))) {
+                            throw new java.util.concurrent.CompletionException(notReady(allowLikelyPrompt));
+                        }
+                        if (plain) {
+                            // Typed text the estimate cannot see must not be joined to the command.
+                            clearLine = true;
+                            line = plainScript;
+                        }
                     }
                     ptyCapture = capture;
                     captureUserTyped = false;
@@ -542,13 +573,13 @@ public final class SshTerminalSession implements AutoCloseable {
                         byte[] remaining = ptyDisplayFilter.drain();
                         if (remaining.length > 0) listener.onOutput(remaining);
                     }
-                    ptyDisplayFilter = new PtyDisplayFilter(script, marker, command);
+                    ptyDisplayFilter = new PtyDisplayFilter(line, marker, command);
                     scheduleDisplayFlush();
                     stream = input;
                 }
                 try {
                     if (clearLine) stream.write(new byte[] {5, 21});
-                    stream.write(script.getBytes(StandardCharsets.UTF_8));
+                    stream.write(line.getBytes(StandardCharsets.UTF_8));
                     stream.flush();
                 } catch (IOException failure) {
                     synchronized (ptyStateLock) { if (ptyCapture == capture) ptyCapture = null; }
@@ -641,15 +672,7 @@ public final class SshTerminalSession implements AutoCloseable {
     void writeReply(byte[] bytes) {
         synchronized (ptyStateLock) {
             if (closed.get()) return;
-            if (ptyCapture == null) {
-                if (!noteUserInput()) return;
-                try {
-                    write(bytes);
-                } finally {
-                    finishNotedInput();
-                }
-                return;
-            }
+            // The terminal's own answers (cursor position, device attributes, focus) are not edits of the line.
             OutputStream stream = input;
             if (stream == null) return;
             strayReply = true;
@@ -690,7 +713,10 @@ public final class SshTerminalSession implements AutoCloseable {
     }
 
     void finishNotedInput() {
-        synchronized (ptyStateLock) { pendingUserWrites--; }
+        synchronized (ptyStateLock) {
+            pendingUserWrites--;
+            clearFinishedEdit();
+        }
     }
 
     public void write(byte[] bytes) {
@@ -703,6 +729,9 @@ public final class SshTerminalSession implements AutoCloseable {
             ptyReadiness.userInput();
             ptyPrompt.userInput();
             noteCaptureInput();
+            // Ash lists completions and then reprints the prompt before the typed text.
+            redrawnEdit = false;
+            for (byte value : bytes) if (value == '\t') redrawnEdit = true;
             OutputStream stream = input;
             if (stream == null || closed.get()) return;
             if (ptyCapture != null && !ptyCapture.isFinished() && bytes.length > 0) {
@@ -743,7 +772,8 @@ public final class SshTerminalSession implements AutoCloseable {
                     } catch (IOException failure) {
                         close();
                     } finally {
-                        synchronized (ptyStateLock) { pendingUserWrites--; }
+                        // The prompt can arrive before this write is counted as done.
+                        finishNotedInput();
                     }
                 });
             } catch (RejectedExecutionException ignored) {
@@ -758,6 +788,8 @@ public final class SshTerminalSession implements AutoCloseable {
         if (previous != null && previous[0] == columns && previous[1] == rows) return;
         synchronized (ptyStateLock) {
             if (!dirtyUserEdit && pendingUserWrites == 0) ptyPrompt.expectResize();
+            // Ash redraws on resize too, and can hold the typed text back until its next output.
+            else redrawnEdit = true;
         }
         size = new int[] { columns, rows };
         if (shell != null) queue(this::applySize);
