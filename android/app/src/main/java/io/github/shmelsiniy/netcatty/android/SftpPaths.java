@@ -130,6 +130,23 @@ final class SftpPaths {
         return (room <= 0 ? "file" : shorten(stem, room)) + suffix;
     }
 
+    static String numbered(String name, int number, boolean directory) {
+        if (!directory) return numbered(name, number);
+        String suffix = " (" + number + ")";
+        return shorten(name.replace('.', '\0'), REMOTE_NAME_BYTES - suffix.length()).replace('\0', '.') + suffix;
+    }
+
+    static String temporaryName(byte[] random, String suffix) {
+        StringBuilder name = new StringBuilder(".netcatty-");
+        for (byte value : random) name.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+        return name.append(suffix).toString();
+    }
+
+    /** True only for the names this app gives its unfinished transfers. */
+    static boolean isTemporary(String name) {
+        return name.matches("\\.netcatty-[0-9a-f]{16}\\.part");
+    }
+
     static String size(long bytes) {
         if (bytes < 1024) return Tr.f("%d B", bytes);
         if (bytes < 1024L * 1024) return Tr.f("%.1f KB", bytes / 1024.0);

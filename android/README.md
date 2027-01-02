@@ -1,7 +1,7 @@
 # Netcatty for Android
 
 A native Android SSH client that works with hosts, snippets and terminal
-settings from desktop Netcatty. This page describes version **0.10.3**. Get the APK from
+settings from desktop Netcatty. This page describes version **0.10.4**. Get the APK from
 [Releases](https://github.com/ShmelSiniy/Netcatty/releases) and install it over
 an earlier release to keep your data. The app is not on Google Play.
 
@@ -67,12 +67,23 @@ ordinary shell commands over the same connection and says so in the panel. This
 needs a POSIX shell; a router's own command line is not enough. In this mode,
 names containing line breaks are not shown, only counted.
 
-You can upload files, download files and folders, create folders, rename and
-delete. Long-press an entry to select several. Android's own file picker chooses
-the local files, so the app needs no storage permission. Transfers continue in
-the background while the connection lasts. An upload is written under a temporary
-name and renamed when it is complete; if the connection drops midway, a hidden
-`.netcatty-*.part` file may stay on the server.
+You can upload and download files and folders, create folders, rename and
+delete. Long-press an entry to select several.
+
+Local files are chosen in the app's own picker, if you allow access to files
+(asked at the first transfer; Android 11 and later call it access to all files).
+The app then stays in the foreground, which matters on devices such as Huawei
+tablets that cut the connection of an app in the background. Without that access,
+choose **System picker**: Android's own picker works and needs no permission, but
+it is a separate app. A download never overwrites a local file; a taken name gets
+a number. The app's own private folders are not offered.
+
+Transfers continue in the background while the connection lasts. An upload, and a
+download made with the in-app picker, is written under a temporary name and
+renamed when it is complete. A folder is never merged into or put in place of an
+existing one: skip it or keep both. Links and special files are skipped. If the
+connection drops midway, a hidden `.netcatty-*.part` file or folder may stay on
+the server until the transfer is retried.
 
 ## Keychain and workspaces
 

@@ -93,6 +93,10 @@ public final class MainActivity extends Activity {
     private static Boolean filesWereBeside;
     private static float filesWeight = 0.42f;
     private SftpPanel filesPanel;
+    private final LocalPickFlow localPicks = new LocalPickFlow(this, new LocalPickFlow.Host() {
+        @Override public boolean holds(SftpClient client) { return MainActivity.holds(client); }
+        @Override public void systemPick(SftpClient.Pick pick) { pickFiles(pick); }
+    });
     private View filesDivider;
     private boolean restarting;
     private SshKeychain keychain;
@@ -348,7 +352,7 @@ public final class MainActivity extends Activity {
             }
         });
         filesPanel = new SftpPanel(this, new SftpPanel.Host() {
-            @Override public void pick(SftpClient.Pick pick) { pickFiles(pick); }
+            @Override public void pick(SftpClient.Pick pick) { localPicks.start(pick); }
             @Override public void closeFiles() {
                 if (activeSession != null) MainActivity.this.closeFiles(activeSession);
             }
@@ -614,7 +618,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (keychain.onActivityResult(requestCode, resultCode, data)) return;
-        if (requestCode >= SftpClient.PICK_UPLOAD && requestCode <= SftpClient.PICK_TREE) {
+        if (requestCode == SftpClient.PICK_ACCESS) {
+            localPicks.returned();
+            return;
+        }
+        if (requestCode >= SftpClient.PICK_UPLOAD && requestCode <= SftpClient.PICK_ACCESS) {
             filesPicked(requestCode, resultCode, data);
             return;
         }
@@ -676,6 +684,14 @@ public final class MainActivity extends Activity {
         updateSessionViews();
     }
 
+    private static boolean holds(SftpClient client) {
+        for (Connection item : sessions.values()) {
+            if (client != null && item.files == client) return true;
+        }
+        return false;
+    }
+
+    /** The system pickers, which run in another app. */
     private void pickFiles(SftpClient.Pick pick) {
         Intent intent;
         if (pick.code == SftpClient.PICK_UPLOAD) {
@@ -686,6 +702,7 @@ public final class MainActivity extends Activity {
             intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, SftpPaths.localName(name));
         } else {
+            // PICK_TREE and PICK_FOLDER.
             intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         }
         SftpClient.pending = pick;
@@ -708,11 +725,7 @@ public final class MainActivity extends Activity {
         SftpClient.pending = null;
         if (resultCode != RESULT_OK || data == null) return;
         android.net.Uri chosen = data.getData();
-        boolean owned = false;
-        for (Connection item : sessions.values()) {
-            if (pick != null && item.files == pick.client) owned = true;
-        }
-        if (!owned || pick.code != requestCode) {
+        if (pick == null || !holds(pick.client) || pick.code != requestCode) {
             if (requestCode == SftpClient.PICK_SAVE && pickedDocument(chosen)) {
                 android.content.ContentResolver resolver = app.getContentResolver();
                 new Thread(() -> SftpClient.removeIfEmpty(resolver, chosen), "sftp-discard").start();
@@ -732,6 +745,8 @@ public final class MainActivity extends Activity {
             pick.client.upload(sources, pick.directory);
         } else if (!pickedDocument(chosen)) {
             return;
+        } else if (requestCode == SftpClient.PICK_FOLDER) {
+            pick.client.uploadTree(chosen, pick.directory);
         } else if (requestCode == SftpClient.PICK_TREE) {
             pick.client.downloadTree(pick.directory, pick.items, chosen);
         } else if (pick.retry != null) {
@@ -1108,7 +1123,8 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (githubPanel != null) githubPanel.onRequestPermissionsResult(requestCode);
+        if (requestCode == SftpClient.PICK_ACCESS) localPicks.returned();
+        else if (githubPanel != null) githubPanel.onRequestPermissionsResult(requestCode);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -2568,6 +2584,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
+        localPicks.dismiss();
         if (keyboardWatcher != null) root.getViewTreeObserver().removeOnGlobalLayoutListener(keyboardWatcher);
         if (updater != null) updater.close();
         githubPanel.close();

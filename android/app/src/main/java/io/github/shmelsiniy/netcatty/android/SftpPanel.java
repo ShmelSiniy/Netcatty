@@ -424,7 +424,7 @@ final class SftpPanel extends LinearLayout {
                         (d, which) -> owner.resolve(item, SftpClient.Policy.SKIP, all.isChecked()))
                 .setNeutralButton(Tr.t("Keep both"),
                         (d, which) -> owner.resolve(item, SftpClient.Policy.KEEP, all.isChecked()));
-        if (!item.conflictDirectory) {
+        if (!item.conflictDirectory && !(item.upload && item.folder)) {
             builder.setPositiveButton(Tr.t("Replace"),
                     (d, which) -> owner.resolve(item, SftpClient.Policy.REPLACE, all.isChecked()));
         }

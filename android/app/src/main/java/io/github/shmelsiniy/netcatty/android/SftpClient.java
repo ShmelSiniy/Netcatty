@@ -4,6 +4,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.CancellationSignal;
 import android.os.Handler;
@@ -15,6 +16,9 @@ import android.provider.OpenableColumns;
 import com.jcraft.jsch.SftpException;
 
 import java.io.Closeable;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -22,6 +26,7 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +34,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 final class SftpClient {
     enum State { QUEUED, RUNNING, DONE, FAILED, CANCELLED, CONFLICT, SKIPPED }
@@ -38,6 +44,8 @@ final class SftpClient {
     static final int PICK_UPLOAD = 7301;
     static final int PICK_SAVE = 7302;
     static final int PICK_TREE = 7303;
+    static final int PICK_FOLDER = 7304;
+    static final int PICK_ACCESS = 7305;
     private static final long CANCEL_GRACE_MS = 3000;
     private static final int KEEP_LIMIT = 1000;
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -67,6 +75,8 @@ final class SftpClient {
         final String name;
         final String remote;
         Uri local;
+        /** From the in-app picker only: the source of an upload, or the folder a download goes into. */
+        File disk;
         State state = State.QUEUED;
         String note = "";
         volatile Policy policy = Policy.ASK;
@@ -97,6 +107,8 @@ final class SftpClient {
         final CancellationSignal signal = new CancellationSignal();
         volatile Closeable stream;
         volatile Uri partial;
+        volatile File partialFile;
+        volatile boolean cleaning;
         volatile boolean created;
         volatile boolean opened;
         volatile boolean succeeded;
@@ -299,6 +311,10 @@ final class SftpClient {
         Runnable finish = () -> {
             if (finished.compareAndSet(false, true)) done.run();
         };
+        // A folder takes longer to remove than a single file.
+        boolean folders = false;
+        for (Transfer item : leftovers) folders |= item.folder;
+        boolean slow = folders;
         lane.executor.execute(() -> {
             for (Transfer item : leftovers) removeTemporary(lane, item, item.temporary);
             lane.drop();
@@ -316,17 +332,17 @@ final class SftpClient {
                     else removeTemporary(spare, item, item.temporary);
                 }
                 spare.drop();
-                if (!publishing) main.post(finish);
+                if (!publishing && !slow) main.post(finish);
             });
             spare.shutdown();
         }, CANCEL_GRACE_MS / 2);
-        main.postDelayed(finish, CANCEL_GRACE_MS);
+        main.postDelayed(finish, slow ? 4 * CANCEL_GRACE_MS : CANCEL_GRACE_MS);
     }
 
     private static void removeTemporary(Lane lane, Transfer item, String name) {
         if (name == null) return;
         try {
-            lane.open().remove(name);
+            erase(lane.open(), item, name, () -> false);
         } catch (SftpException | SftpOps.Failure refused) {
             return;
         } catch (Exception unreachable) {
@@ -334,6 +350,16 @@ final class SftpClient {
             return;
         }
         forget(item, name);
+    }
+
+    /** A recursive removal is only ever given the temporary folder this app named for this transfer. */
+    private static void erase(RemoteFiles channel, Transfer item, String name, BooleanSupplier cancelled)
+            throws Exception {
+        if (!item.folder) {
+            channel.remove(name);
+        } else if (SftpPaths.isTemporary(SftpPaths.name(name)) && channel.find(name) != null) {
+            channel.delete(name, cancelled, count -> { });
+        }
     }
 
     private static void forget(Transfer item, String name) {
@@ -499,10 +525,87 @@ final class SftpClient {
         }, "sftp-sources").start();
     }
 
-    private Transfer describeSource(Uri source, String directory) {
+    /** Files and folders chosen in the in-app picker. Never pass anything that came from an Intent. */
+    void uploadFiles(List<File> sources, String directory) {
+        if (closed) return;
+        int batch = ++batches;
+        int refused = 0;
+        for (File source : sources) {
+            boolean folder = source.isDirectory();
+            if (LocalFiles.withinAny(privateFolders(context), source) || !(folder || LocalFiles.regular(source))) {
+                refused++;
+                continue;
+            }
+            Transfer item = new Transfer(true, folder, false, SftpPaths.uploadName(source.getName()), directory, null);
+            item.disk = source;
+            item.total = folder ? -1 : source.length();
+            item.batch = batch;
+            transfers.add(item);
+        }
+        if (refused > 0) notice = Tr.f("%d files could not be read and were not added.", refused);
+        pump();
+        changed();
+    }
+
+    /** A folder granted by the system folder picker. */
+    void uploadTree(Uri tree, String directory) {
+        if (closed || !picked(tree)) return;
+        int batch = ++batches;
+        new Thread(() -> {
+            String name = null;
+            try {
+                name = displayName(DocumentsContract.buildDocumentUriUsingTree(tree,
+                        DocumentsContract.getTreeDocumentId(tree)));
+            } catch (RuntimeException unreadable) {
+                // Reported below.
+            }
+            String found = name;
+            main.post(() -> {
+                if (closed) return;
+                if (found == null) {
+                    notice = Tr.t("Could not read or write the file.");
+                } else {
+                    Transfer item = new Transfer(true, true, false, SftpPaths.uploadName(found), directory, tree);
+                    item.batch = batch;
+                    transfers.add(item);
+                    pump();
+                }
+                changed();
+            });
+        }, "sftp-sources").start();
+    }
+
+    static List<File> privateFolders(Context context) {
+        List<File> result = new ArrayList<>();
+        result.add(context.getDataDir());
+        result.add(context.createDeviceProtectedStorageContext().getDataDir());
+        for (File[] folders : new File[][] {context.getExternalFilesDirs(null), context.getExternalCacheDirs(),
+                context.getExternalMediaDirs(), context.getObbDirs()}) {
+            for (File folder : folders) {
+                if (folder == null) continue;
+                // The files and cache folders sit one level inside the app's own folder.
+                boolean inner = folder.getName().equals("files") || folder.getName().equals("cache");
+                result.add(inner ? folder.getParentFile() : folder);
+            }
+        }
+        return result;
+    }
+
+    private boolean picked(Uri source) {
         String authority = source.getAuthority();
-        if (!ContentResolver.SCHEME_CONTENT.equals(source.getScheme()) || authority == null
-                || authority.startsWith(context.getPackageName())) return null;
+        return ContentResolver.SCHEME_CONTENT.equals(source.getScheme()) && authority != null
+                && !authority.startsWith(context.getPackageName());
+    }
+
+    private String displayName(Uri document) {
+        try (Cursor cursor = context.getContentResolver().query(document,
+                new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            return cursor != null && cursor.moveToFirst() ? cursor.getString(0) : null;
+        }
+    }
+
+    private Transfer describeSource(Uri source, String directory) {
+        if (!picked(source)) return null;
         String name = null;
         long size = -1;
         try (Cursor cursor = context.getContentResolver().query(source,
@@ -543,8 +646,29 @@ final class SftpClient {
         changed();
     }
 
+    /** Downloads into a folder chosen in the in-app picker. */
+    void downloadTo(String directory, List<SftpEntry> items, File folder) {
+        if (closed) return;
+        for (SftpEntry entry : items) {
+            Transfer item = new Transfer(false, entry.directory && !entry.link, false, entry.name,
+                    SftpPaths.join(directory, entry.name), null);
+            item.disk = folder;
+            item.total = item.folder || entry.link ? -1 : entry.size;
+            transfers.add(item);
+        }
+        pump();
+        changed();
+    }
+
+    void retryInto(Transfer item, File folder) {
+        if (closed || !transfers.contains(item)) return;
+        item.disk = folder;
+        item.local = null;
+        retry(item);
+    }
+
     boolean retry(Transfer item) {
-        if (!item.upload && !item.tree && item.local == null) return false;
+        if (!item.upload && !item.tree && item.local == null && item.disk == null) return false;
         if (item.policy == Policy.SKIP) item.policy = Policy.ASK;
         item.state = State.QUEUED;
         item.note = "";
@@ -558,6 +682,7 @@ final class SftpClient {
             discardPicked(document);
             return;
         }
+        item.disk = null;
         item.local = document;
         retry(item);
     }
@@ -590,7 +715,8 @@ final class SftpClient {
     }
 
     private void abandon(Transfer item, Attempt attempt, Lane lane) {
-        if (running != item || item.current != attempt || item.state != State.RUNNING || attempt.succeeded) return;
+        if (running != item || item.current != attempt || item.state != State.RUNNING || attempt.succeeded
+                || attempt.cleaning) return;
         running = null;
         item.state = State.CANCELLED;
         item.note = "";
@@ -609,6 +735,8 @@ final class SftpClient {
         for (Transfer other : transfers) {
             if (other != item && !(all && other.upload && other.batch == item.batch)) continue;
             if (other.state == State.CONFLICT) {
+                // A folder is never replaced: its question stays open.
+                if (other.upload && other.folder && policy == Policy.REPLACE) continue;
                 other.policy = policy;
                 other.state = policy == Policy.SKIP ? State.SKIPPED : State.QUEUED;
                 other.note = "";
@@ -642,6 +770,9 @@ final class SftpClient {
     }
 
     private void discardPartial(Attempt attempt) {
+        File file = attempt.partialFile;
+        // Once committed the download is being renamed; its own thread cleans up if that fails.
+        if (file != null && !attempt.committed()) LocalFiles.discard(file);
         Uri document = attempt.partial;
         if (document == null) return;
         if (attempt.created) {
@@ -687,10 +818,12 @@ final class SftpClient {
             Attempt attempt = new Attempt();
             item.current = attempt;
             Uri local = item.local;
-            if (!item.upload && !item.tree) attempt.partial = local;
+            File disk = item.disk;
+            if (!item.upload && !item.tree && disk == null) attempt.partial = local;
             Lane lane = transfer;
             lane.executor.execute(() -> {
-                if (item.upload) send(lane, item, attempt, local);
+                if (item.upload) send(lane, item, attempt, local, disk);
+                else if (disk != null) receiveFile(lane, item, attempt, disk);
                 else receive(lane, item, attempt, local);
             });
             changed();
@@ -739,25 +872,25 @@ final class SftpClient {
     private static String sibling(String directory, String suffix) {
         byte[] random = new byte[8];
         RANDOM.nextBytes(random);
-        StringBuilder name = new StringBuilder(".netcatty-");
-        for (byte value : random) name.append(String.format(java.util.Locale.ROOT, "%02x", value & 0xff));
-        return SftpPaths.join(directory, name.append(suffix).toString());
+        return SftpPaths.join(directory, SftpPaths.temporaryName(random, suffix));
     }
 
-    private void send(Lane lane, Transfer item, Attempt attempt, Uri source) {
+    private void send(Lane lane, Transfer item, Attempt attempt, Uri source, File disk) {
         String temporary = null;
         try {
             attempt.check();
             RemoteFiles channel = lane.open();
             String stale = item.temporary;
             if (stale != null) {
-                channel.remove(stale);
+                erase(channel, item, stale, attempt::cancelled);
                 forget(item, stale);
             }
             String target = SftpPaths.join(item.remote, item.name);
             SftpEntry existing = channel.find(target);
             Policy policy = item.policy;
             if (existing != null) {
+                // A folder is never merged into or put in place of what is already there.
+                if (item.folder && policy == Policy.REPLACE) item.policy = policy = Policy.ASK;
                 if (policy == Policy.ASK) {
                     conflict(item, attempt, existing.directory, existing.link);
                     return;
@@ -766,21 +899,43 @@ final class SftpClient {
                     finish(item, attempt, State.SKIPPED, "");
                     return;
                 }
-                if (policy == Policy.KEEP) {
-                    int number = 0;
-                    do {
-                        if (++number > KEEP_LIMIT) throw new SftpOps.Failure(SftpOps.Kind.EXISTS, item.name);
-                        target = SftpPaths.join(item.remote, SftpPaths.numbered(item.name, number));
-                    } while (channel.find(target) != null);
-                }
+                if (policy == Policy.KEEP) target = free(channel, item);
             }
-            ContentResolver resolver = context.getContentResolver();
-            long declared = querySize(resolver, source, attempt.signal);
-            attempt.check();
-            measure(item, attempt, declared > 0 ? declared : -1);
-            try (AssetFileDescriptor descriptor = resolver.openAssetFileDescriptor(source, "r", attempt.signal)) {
-                if (descriptor == null) throw new IOException("unreadable");
-                try (InputStream stream = descriptor.createInputStream()) {
+            String note = "";
+            if (item.folder) {
+                LocalFiles.Tree tree = disk != null
+                        ? LocalFiles.walk(disk, privateFolders(context), attempt::cancelled,
+                                SftpOps.MAX_TREE, SftpOps.MAX_DEPTH)
+                        : walk(source, item.name, attempt);
+                attempt.check();
+                measure(item, attempt, tree.bytes);
+                temporary = sibling(item.remote, ".part");
+                item.temporary = temporary;
+                try {
+                    channel.newFolder(temporary);
+                } catch (SftpOps.Failure refused) {
+                    // Whatever holds that name is not ours to remove.
+                    if (refused.kind == SftpOps.Kind.EXISTS) {
+                        forget(item, temporary);
+                        temporary = null;
+                    }
+                    throw refused;
+                }
+                fill(channel, tree, temporary, item, attempt);
+                attempt.check();
+                if (channel.find(target) != null) {
+                    if (policy != Policy.KEEP) throw new SftpOps.Failure(SftpOps.Kind.EXISTS, item.name);
+                    target = free(channel, item);
+                }
+                if (!attempt.commit()) throw new SftpOps.Failure(SftpOps.Kind.CANCELLED, null);
+                channel.rename(temporary, target);
+                attempt.succeeded = true;
+                if (tree.skipped > 0) note = Tr.f("%d links or special files skipped", tree.skipped);
+            } else if (disk != null) {
+                if (!LocalFiles.regular(disk)) throw new IOException("unreadable");
+                long declared = disk.length();
+                measure(item, attempt, declared);
+                try (InputStream stream = new FileInputStream(disk)) {
                     attempt.stream = stream;
                     attempt.check();
                     temporary = sibling(item.remote, ".part");
@@ -790,15 +945,35 @@ final class SftpClient {
                             count -> advance(item, attempt, count));
                     attempt.succeeded = true;
                 }
+            } else {
+                ContentResolver resolver = context.getContentResolver();
+                long declared = querySize(resolver, source, attempt.signal);
+                attempt.check();
+                measure(item, attempt, declared > 0 ? declared : -1);
+                try (AssetFileDescriptor descriptor = resolver.openAssetFileDescriptor(source, "r", attempt.signal)) {
+                    if (descriptor == null) throw new IOException("unreadable");
+                    try (InputStream stream = descriptor.createInputStream()) {
+                        attempt.stream = stream;
+                        attempt.check();
+                        temporary = sibling(item.remote, ".part");
+                        item.temporary = temporary;
+                        channel.upload(stream, temporary, target, sibling(item.remote, ".bak"),
+                                policy == Policy.REPLACE, declared, attempt::cancelled, attempt::commit,
+                                count -> advance(item, attempt, count));
+                        attempt.succeeded = true;
+                    }
+                }
             }
             forget(item, temporary);
-            finish(item, attempt, State.DONE, "");
+            finish(item, attempt, State.DONE, note);
         } catch (Exception failure) {
             if (attempt.succeeded) {
                 forget(item, temporary);
                 finish(item, attempt, State.DONE, "");
                 return;
             }
+            // From here the row waits for the cleanup, so the lane is not abandoned under it.
+            attempt.cleaning = true;
             lane.drop();
             removeTemporary(lane, item, temporary);
             boolean stranded = failure instanceof SftpOps.Failure
@@ -812,6 +987,181 @@ final class SftpClient {
             }
             if (attempt.cancelled() && !stranded) finish(item, attempt, State.CANCELLED, "");
             else finish(item, attempt, State.FAILED, describe(failure));
+        }
+    }
+
+    private static String free(RemoteFiles channel, Transfer item) throws Exception {
+        String target;
+        int number = 0;
+        do {
+            if (++number > KEEP_LIMIT) throw new SftpOps.Failure(SftpOps.Kind.EXISTS, item.name);
+            target = SftpPaths.join(item.remote, SftpPaths.numbered(item.name, number, item.folder));
+        } while (channel.find(target) != null);
+        return target;
+    }
+
+    /** Copies a local folder's contents into the new, empty temporary folder on the server. */
+    private void fill(RemoteFiles channel, LocalFiles.Tree tree, String temporary, Transfer item, Attempt attempt)
+            throws Exception {
+        List<String> paths = LocalFiles.remotePaths(tree.nodes);
+        for (int i = 0; i < paths.size(); i++) {
+            attempt.check();
+            LocalFiles.Node node = tree.nodes.get(i + 1);
+            String target = SftpPaths.join(temporary, paths.get(i));
+            if (node.directory) {
+                channel.newFolder(target);
+                continue;
+            }
+            String parent = SftpPaths.parent(target);
+            try (InputStream stream = open(node, attempt)) {
+                attempt.stream = stream;
+                attempt.check();
+                channel.upload(stream, sibling(parent, ".part"), target, sibling(parent, ".bak"), false, node.size,
+                        attempt::cancelled, () -> !attempt.cancelled(), count -> advance(item, attempt, count));
+            }
+        }
+    }
+
+    private InputStream open(LocalFiles.Node node, Attempt attempt) throws IOException {
+        if (node.source instanceof File) {
+            File file = (File) node.source;
+            if (!LocalFiles.regular(file)) throw new IOException("unreadable");
+            return new FileInputStream(file);
+        }
+        AssetFileDescriptor descriptor = context.getContentResolver()
+                .openAssetFileDescriptor((Uri) node.source, "r", attempt.signal);
+        if (descriptor == null) throw new IOException("unreadable");
+        try {
+            return descriptor.createInputStream();
+        } catch (IOException failed) {
+            descriptor.close();
+            throw failed;
+        }
+    }
+
+    private LocalFiles.Tree walk(Uri tree, String name, Attempt attempt) throws Exception {
+        String root = DocumentsContract.getTreeDocumentId(tree);
+        LocalFiles.Tree result = new LocalFiles.Tree();
+        result.nodes.add(new LocalFiles.Node(Collections.<String>emptyList(), name, null, true, 0));
+        walk(tree, root, Collections.singletonList(name), attempt, result, new HashSet<>(), 0);
+        return result;
+    }
+
+    private void walk(Uri tree, String id, List<String> parents, Attempt attempt, LocalFiles.Tree result,
+                      Set<String> visited, int depth) throws Exception {
+        if (depth >= SftpOps.MAX_DEPTH) throw new SftpOps.Failure(SftpOps.Kind.TOO_DEEP, null);
+        if (!visited.add(id)) {
+            result.skipped++;
+            return;
+        }
+        List<String[]> folders = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        try (Cursor cursor = context.getContentResolver().query(
+                DocumentsContract.buildChildDocumentsUriUsingTree(tree, id),
+                new String[] {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_FLAGS},
+                null, null, null, attempt.signal)) {
+            if (cursor == null) throw new IOException("unreadable folder");
+            while (cursor.moveToNext()) {
+                attempt.check();
+                if (result.nodes.size() >= SftpOps.MAX_TREE) {
+                    throw new SftpOps.Failure(SftpOps.Kind.TOO_MANY, null);
+                }
+                String child = cursor.getString(0);
+                String name = cursor.getString(1);
+                if (child == null || name == null
+                        || (cursor.getInt(4) & DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT) != 0) {
+                    result.skipped++;
+                } else if (DocumentsContract.Document.MIME_TYPE_DIR.equals(cursor.getString(2))) {
+                    // Some providers allow two folders of one name; their contents must stay apart.
+                    String distinct = name;
+                    for (int number = 1; !names.add(distinct); number++) {
+                        distinct = SftpPaths.numbered(name, number, true);
+                    }
+                    name = distinct;
+                    result.nodes.add(new LocalFiles.Node(parents, name, null, true, 0));
+                    folders.add(new String[] {child, name});
+                } else {
+                    long size = cursor.isNull(3) ? -1 : cursor.getLong(3);
+                    result.nodes.add(new LocalFiles.Node(parents, name,
+                            DocumentsContract.buildDocumentUriUsingTree(tree, child), false, size));
+                    result.bytes += Math.max(0, size);
+                }
+            }
+        }
+        for (String[] folder : folders) {
+            List<String> deeper = new ArrayList<>(parents);
+            deeper.add(folder[1]);
+            walk(tree, folder[0], deeper, attempt, result, visited, depth + 1);
+        }
+    }
+
+    private void receiveFile(Lane lane, Transfer item, Attempt attempt, File folder) {
+        File temporary = null;
+        try {
+            attempt.check();
+            if (LocalFiles.withinAny(privateFolders(context), folder) || !folder.isDirectory()) {
+                throw new IOException("not a folder");
+            }
+            RemoteFiles channel = lane.open();
+            String note = "";
+            List<String> written = new ArrayList<>();
+            temporary = LocalFiles.temporary(folder);
+            attempt.partialFile = temporary;
+            if (item.folder) {
+                SftpOps.Tree tree = channel.scan(item.remote, attempt::cancelled);
+                measure(item, attempt, tree.bytes);
+                if (!temporary.mkdir()) throw new IOException("not created");
+                Map<String, File> folders = new HashMap<>();
+                folders.put(tree.nodes.get(0).name, temporary);
+                for (int i = 1; i < tree.nodes.size(); i++) {
+                    attempt.check();
+                    SftpOps.Node node = tree.nodes.get(i);
+                    String parent = String.join("/", node.parents);
+                    File into = LocalFiles.unused(folders.get(parent), node.name, node.directory);
+                    if (node.directory) {
+                        if (!into.mkdir()) throw new IOException("not created");
+                        folders.put(parent + "/" + node.name, into);
+                    } else {
+                        write(channel, node.path, into, attempt, item);
+                        written.add(into.getPath().substring(temporary.getPath().length()));
+                    }
+                }
+                if (tree.skipped > 0) note = Tr.f("%d links or special files skipped", tree.skipped);
+            } else {
+                measure(item, attempt, channel.downloadSize(item.remote));
+                write(channel, item.remote, temporary, attempt, item);
+                written.add("");
+            }
+            if (!attempt.commit()) throw new SftpOps.Failure(SftpOps.Kind.CANCELLED, null);
+            File saved = LocalFiles.publish(temporary, item.name);
+            attempt.succeeded = true;
+            if (!saved.getName().equals(item.name)) {
+                note = Tr.f("Saved as %s", SftpPaths.display(saved.getName())) + (note.isEmpty() ? "" : " \u00b7 " + note);
+            }
+            if (!written.isEmpty()) {
+                String[] paths = new String[written.size()];
+                for (int i = 0; i < paths.length; i++) paths[i] = saved.getPath() + written.get(i);
+                MediaScannerConnection.scanFile(context, paths, null, null);
+            }
+            finish(item, attempt, State.DONE, note);
+        } catch (Exception failure) {
+            attempt.cleaning = true;
+            lane.drop();
+            if (temporary != null) LocalFiles.discard(temporary);
+            if (attempt.cancelled()) finish(item, attempt, State.CANCELLED, "");
+            else finish(item, attempt, State.FAILED, describe(failure));
+        }
+    }
+
+    private void write(RemoteFiles channel, String remote, File file, Attempt attempt, Transfer item)
+            throws Exception {
+        attempt.check();
+        try (OutputStream stream = new FileOutputStream(file)) {
+            attempt.stream = stream;
+            attempt.check();
+            channel.download(remote, stream, attempt::cancelled, count -> advance(item, attempt, count));
         }
     }
 
@@ -907,7 +1257,10 @@ final class SftpClient {
 
     private static String describe(Exception error) {
         if (error instanceof SftpException && error.getCause() != null) return Tr.t("The file operation failed.");
-        Exception failure = error instanceof SftpException ? SftpOps.failure((SftpException) error) : error;
+        Exception failure = error instanceof SftpException ? SftpOps.failure((SftpException) error)
+                : error instanceof LocalFiles.Refused
+                        ? new SftpOps.Failure(SftpOps.Kind.valueOf(((LocalFiles.Refused) error).limit.name()), null)
+                : error;
         if (failure instanceof RemoteFiles.Unavailable) return Tr.t("File access is not available on this server.");
         if (failure instanceof IOException || failure instanceof SecurityException) {
             return Tr.t("Could not read or write the file.");

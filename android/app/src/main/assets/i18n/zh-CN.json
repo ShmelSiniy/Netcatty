@@ -530,5 +530,22 @@
   "Close anyway": "仍然关闭",
   "No SFTP server found, using shell commands": "未找到 SFTP 服务器，正在使用 shell 命令",
   "Names that cannot be shown: %d": "无法显示的名称：%d",
-  "File access is not available on this server.": "此服务器无法访问文件。"
+  "File access is not available on this server.": "此服务器无法访问文件。",
+  "Saved as %s": "已保存为 %s",
+  "Choose files to upload": "选择要上传的文件",
+  "Choose where to save": "选择保存位置",
+  "Downloads folder": "下载文件夹",
+  "Internal storage": "内部存储",
+  "Removable storage": "可移动存储",
+  "Upload": "上传",
+  "Upload (%d)": "上传（%d）",
+  "Save here": "保存到此处",
+  "This folder cannot be read.": "无法读取此文件夹。",
+  "This folder cannot be written to.": "无法写入此文件夹。",
+  "Select %s": "选择 %s",
+  "Choose files inside Netcatty": "在 Netcatty 内选择文件",
+  "With access to files, Netcatty shows its own file picker: you stay in the app and the connection is not interrupted. The system picker is a separate app, and some devices drop the connection while it is open.": "授予文件访问权限后，Netcatty 使用自带的文件选择器：您不会离开应用，连接也不会中断。系统选择器是另一个应用，部分设备会在它打开时断开连接。",
+  "Allow": "允许",
+  "System picker": "系统选择器",
+  "What to upload": "要上传什么"
 }

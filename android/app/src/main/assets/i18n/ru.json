@@ -530,5 +530,22 @@
   "Close anyway": "Всё равно закрыть",
   "No SFTP server found, using shell commands": "SFTP-сервер не найден, используются команды оболочки",
   "Names that cannot be shown: %d": "Имён, которые нельзя показать: %d",
-  "File access is not available on this server.": "Доступ к файлам на этом сервере недоступен."
+  "File access is not available on this server.": "Доступ к файлам на этом сервере недоступен.",
+  "Saved as %s": "Сохранено как %s",
+  "Choose files to upload": "Выберите файлы для отправки",
+  "Choose where to save": "Выберите, куда сохранить",
+  "Downloads folder": "Загрузки",
+  "Internal storage": "Внутренняя память",
+  "Removable storage": "Съёмный накопитель",
+  "Upload": "Отправить",
+  "Upload (%d)": "Отправить (%d)",
+  "Save here": "Сохранить сюда",
+  "This folder cannot be read.": "Эту папку нельзя прочитать.",
+  "This folder cannot be written to.": "В эту папку нельзя записывать.",
+  "Select %s": "Выбрать %s",
+  "Choose files inside Netcatty": "Выбор файлов внутри Netcatty",
+  "With access to files, Netcatty shows its own file picker: you stay in the app and the connection is not interrupted. The system picker is a separate app, and some devices drop the connection while it is open.": "С доступом к файлам Netcatty показывает собственный выбор файлов: вы остаётесь в приложении, и соединение не прерывается. Системный выбор файлов — это отдельное приложение, и некоторые устройства разрывают соединение, пока он открыт.",
+  "Allow": "Разрешить",
+  "System picker": "Системный выбор",
+  "What to upload": "Что отправить"
 }
