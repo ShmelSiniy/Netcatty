@@ -1,6 +1,7 @@
 package io.github.shmelsiniy.netcatty.android;
 
 import com.jcraft.jsch.ChannelSftp;
+import com.jcraft.jsch.JSchException;
 import com.jcraft.jsch.Session;
 
 import java.util.Locale;
@@ -37,9 +38,15 @@ final class FilesAccess {
             shell = false;
             return result;
         } catch (Exception refused) {
-            if (!session.isConnected()) throw refused;
+            // A refused channel says nothing about SFTP: the server's session limit may be reached just now.
+            if (!session.isConnected() || refused(refused)) throw refused;
             return commands();
         }
+    }
+
+    /** The server did not open another channel on this connection. */
+    static boolean refused(Exception failure) {
+        return failure instanceof JSchException && "channel is not opened.".equals(failure.getMessage());
     }
 
     void lost() {
@@ -61,6 +68,9 @@ final class FilesAccess {
             channel.connect(CONNECT_MS);
             opened = true;
             requested = 0;
+        } catch (JSchException failure) {
+            if (refused(failure)) requested = 0;
+            throw failure;
         } finally {
             if (!opened) channel.disconnect();
         }

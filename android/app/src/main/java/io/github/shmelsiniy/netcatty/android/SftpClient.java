@@ -31,8 +31,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
@@ -47,6 +49,8 @@ final class SftpClient {
     static final int PICK_FOLDER = 7304;
     static final int PICK_ACCESS = 7305;
     private static final long CANCEL_GRACE_MS = 3000;
+    private static final long IDLE_MS = 5000;
+    private static final long RETRY_MS = 1500;
     private static final int KEEP_LIMIT = 1000;
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -119,19 +123,32 @@ final class SftpClient {
     }
 
     private static final class Lane {
-        final ExecutorService executor = Executors.newSingleThreadExecutor(task -> new Thread(task, "sftp"));
+        final ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, task -> new Thread(task, "sftp"));
         final SshTerminalSession session;
         volatile RemoteFiles channel;
+        volatile Lane peer;
+        private ScheduledFuture<?> idle;
 
         Lane(SshTerminalSession session) {
             this.session = session;
+            executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
         }
 
         RemoteFiles open() throws Exception {
             RemoteFiles current = channel;
             if (current == null || !current.alive()) {
                 drop();
-                current = session.openFiles();
+                try {
+                    current = session.openFiles();
+                } catch (Exception failure) {
+                    if (!FilesAccess.refused(failure)) throw failure;
+                    // The server's session limit: free the other lane's idle channel, let a statistics
+                    // request end, and try once more.
+                    Lane other = peer;
+                    if (other != null) other.release();
+                    Thread.sleep(RETRY_MS);
+                    current = session.openFiles();
+                }
                 channel = current;
             }
             return current;
@@ -143,8 +160,27 @@ final class SftpClient {
             if (current != null) current.close();
         }
 
+        /** Closes the channel after the jobs already queued, so that it does not hold a server session. */
+        void release() {
+            try {
+                executor.execute(this::drop);
+            } catch (RejectedExecutionException closing) {
+                // shutdown() has already queued the drop.
+            }
+        }
+
+        /** Called on the lane's thread after a job: releases the channel unless another job follows soon. */
+        void rest() {
+            if (idle != null) idle.cancel(false);
+            try {
+                idle = executor.schedule(this::drop, IDLE_MS, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException closing) {
+                // shutdown() has already queued the drop.
+            }
+        }
+
         void shutdown() {
-            executor.execute(this::drop);
+            release();
             executor.shutdown();
         }
 
@@ -223,6 +259,8 @@ final class SftpClient {
         connected = true;
         browse = new Lane(next);
         transfer = new Lane(next);
+        browse.peer = transfer;
+        transfer.peer = browse;
         error = null;
         if (listener != null) go(path, false);
         pump();
@@ -428,6 +466,8 @@ final class SftpClient {
                     error = message;
                     changed();
                 });
+            } finally {
+                lane.rest();
             }
         });
     }
@@ -449,6 +489,7 @@ final class SftpClient {
                 lane.drop();
                 if (!cancel.get()) message = describe(failure);
             }
+            lane.rest();
             String result = message;
             main.post(() -> {
                 if (lane != browse) return;
@@ -495,6 +536,7 @@ final class SftpClient {
             } catch (Exception failure) {
                 lane.drop();
             }
+            lane.rest();
             String found = target;
             main.post(() -> result.accept(found));
         });
@@ -723,6 +765,8 @@ final class SftpClient {
         if (!item.upload && !item.tree) item.local = null;
         lane.abandon();
         Lane next = new Lane(session);
+        next.peer = browse;
+        browse.peer = next;
         transfer = next;
         String orphan = item.upload ? item.temporary : null;
         if (orphan != null) next.executor.execute(() -> removeTemporary(next, item, orphan));
@@ -829,6 +873,7 @@ final class SftpClient {
             changed();
             return;
         }
+        transfer.release();
     }
 
     private void finish(Transfer item, Attempt attempt, State state, String note) {

@@ -61,6 +61,8 @@ public final class SshTerminalSession implements AutoCloseable {
     private java.util.concurrent.ScheduledFuture<?> backgroundTick;
     private final BackgroundTrace trace = new BackgroundTrace();
     private volatile FilesAccess files;
+    private final java.util.List<RemoteFiles> openedFiles = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private boolean statsWorked;
     private static final Object PIN_LOCK = new Object();
     private final File knownHosts;
     private final Listener listener;
@@ -138,7 +140,16 @@ public final class SshTerminalSession implements AutoCloseable {
             opened.close();
             throw new IOException("Not connected");
         }
+        openedFiles.removeIf(item -> !item.alive());
+        openedFiles.add(opened);
         return opened;
+    }
+
+    private boolean filesOpen() {
+        for (RemoteFiles item : openedFiles) {
+            if (item.alive()) return true;
+        }
+        return false;
     }
 
     private void filesLost() {
@@ -425,6 +436,8 @@ public final class SshTerminalSession implements AutoCloseable {
         Session active = session;
         if (background || closed.get() || active == null || !active.isConnected()) return;
         ChannelExec channel = null;
+        // Read before the request too: a channel may be released while the server is refusing.
+        boolean filesBefore = filesOpen();
         try {
             channel = (ChannelExec) active.openChannel("exec");
             channel.setCommand("LC_ALL=C; export LC_ALL; "
@@ -461,9 +474,12 @@ public final class SshTerminalSession implements AutoCloseable {
             }
             ServerStats parsed = ServerStats.parse(new String(data.toByteArray(), StandardCharsets.UTF_8), latency);
             if (!closed.get() && !parsed.distro.isEmpty()) listener.onDistro(parsed.distro);
+            if (!parsed.isEmpty()) statsWorked = true;
             if (!closed.get()) listener.onStats(parsed.isEmpty() ? null : parsed);
-        } catch (Exception ignored) {
-            if (!closed.get()) listener.onStats(null);
+        } catch (Exception failure) {
+            // File channels can fill the server's session limit for a while; the last values stay meanwhile.
+            boolean full = statsWorked && FilesAccess.refused(failure) && (filesBefore || filesOpen());
+            if (!closed.get() && !full) listener.onStats(null);
         } finally {
             if (channel != null) channel.disconnect();
         }
